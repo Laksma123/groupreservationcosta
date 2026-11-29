@@ -2592,6 +2592,1238 @@ const hitProxyMat = new THREE.MeshBasicMaterial({
   visible: false,
 });
 
+// ============================================================================
+// 4A. 3D-DERIVED NAVIGATION GRID, OBSTACLE CLEARANCE & A* PATHFINDER
+//     Rasterizes every solid obstacle in arlecchino_block1.glb at 10cm precision
+// ============================================================================
+const interiorNav = (() => {
+  const CELL = 0.10;
+  const X_MIN = -2.60;
+  const X_MAX = 41.40;
+  const Z_MIN = -17.80;
+  const Z_MAX = 0.40;
+  const W = Math.round((X_MAX - X_MIN) / CELL); // 440
+  const H = Math.round((Z_MAX - Z_MIN) / CELL); // 182
+  const TOTAL = W * H;
+
+  const staticGrid = new Uint8Array(TOTAL); // 1 = wall/table/pillar/railing/clover/sofa/glass/etc
+  const chairBaseGrid = new Uint8Array(TOTAL); // 1 = rest footprint of any Chair_*
+  const clearanceGrid = new Uint8Array(TOTAL); // Manhattan cells to nearest static OR chair obstacle
+  const staticClearanceGrid = new Uint8Array(TOTAL); // cells to nearest static obstacle only
+  const reachable2 = new Uint8Array(TOTAL); // reachable from corridor with clearance >= 2 (0.20m)
+  const reachable1 = new Uint8Array(TOTAL); // reachable from corridor with clearance >= 1 (0.10m)
+
+  const staticAABBs = []; // [x0, x1, z0, z1]
+  const nonSofaStaticAABBs = []; // static AABBs excluding sofa seat/base/toekick (for sofa gap exit clearance)
+  const allChairSlots = []; // registered movable chair slots
+  let ready = false;
+
+  const SKIP_OBSTACLE_KEYS = [
+    'Floor',
+    'Ceiling',
+    'CeilBeam',
+    'RedSpot',
+    'Downlight',
+    'ExitSign',
+    'Pendant',
+    'Chandelier',
+    'Plate',
+    'Art',
+    'Sconce',
+    'RomanBlind',
+    'Win_Daylight',
+    'Header_Beam',
+    'ContactAO',
+    'Shadow',
+    'Decal',
+    'PedBase',
+    'ACSlot',
+    'Lamp',
+    'GlassShelf',
+    'Vase',
+    'AlcoveCeil',
+    'CeilingSoffit',
+    'Block6Portal',
+  ];
+
+  function worldToCellX(x) {
+    return Math.floor((x - X_MIN) / CELL);
+  }
+  function worldToCellZ(z) {
+    return Math.floor((z - Z_MIN) / CELL);
+  }
+  function cellToWorldX(ix) {
+    return X_MIN + (ix + 0.5) * CELL;
+  }
+  function cellToWorldZ(iz) {
+    return Z_MIN + (iz + 0.5) * CELL;
+  }
+  function idxOf(ix, iz) {
+    return iz * W + ix;
+  }
+  function inBounds(ix, iz) {
+    return ix >= 0 && ix < W && iz >= 0 && iz < H;
+  }
+
+  function markRect(arr, x0, x1, z0, z1, val = 1) {
+    const ix0 = Math.max(0, Math.floor((x0 - X_MIN) / CELL));
+    const ix1 = Math.min(W - 1, Math.floor((x1 - X_MIN) / CELL));
+    const iz0 = Math.max(0, Math.floor((z0 - Z_MIN) / CELL));
+    const iz1 = Math.min(H - 1, Math.floor((z1 - Z_MIN) / CELL));
+    if (ix0 > ix1 || iz0 > iz1) return;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const row = iz * W;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        if (val > arr[row + ix]) arr[row + ix] = val;
+      }
+    }
+  }
+
+  function runDistanceBFS(sourcePredicate, outGrid) {
+    outGrid.fill(25);
+    const qx = new Int16Array(TOTAL);
+    const qz = new Int16Array(TOTAL);
+    let head = 0;
+    let tail = 0;
+    for (let iz = 0; iz < H; iz++) {
+      const row = iz * W;
+      for (let ix = 0; ix < W; ix++) {
+        if (sourcePredicate(row + ix)) {
+          outGrid[row + ix] = 0;
+          qx[tail] = ix;
+          qz[tail] = iz;
+          tail++;
+        }
+      }
+    }
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    while (head < tail) {
+      const cx = qx[head];
+      const cz = qz[head];
+      head++;
+      const nd = outGrid[cz * W + cx] + 1;
+      if (nd >= 25) continue;
+      for (let d = 0; d < 4; d++) {
+        const nx = cx + dirs[d][0];
+        const nz = cz + dirs[d][1];
+        if (nx >= 0 && nx < W && nz >= 0 && nz < H) {
+          const nIdx = nz * W + nx;
+          if (outGrid[nIdx] > nd) {
+            outGrid[nIdx] = nd;
+            qx[tail] = nx;
+            qz[tail] = nz;
+            tail++;
+          }
+        }
+      }
+    }
+  }
+
+  function runReachableFlood(minClearance, outMask) {
+    outMask.fill(0);
+    const sx = worldToCellX(-1.0);
+    const sz = worldToCellZ(-8.73);
+    if (!inBounds(sx, sz)) return;
+    const qx = new Int16Array(TOTAL);
+    const qz = new Int16Array(TOTAL);
+    let head = 0;
+    let tail = 0;
+    const sIdx = idxOf(sx, sz);
+    outMask[sIdx] = 1;
+    qx[tail] = sx;
+    qz[tail] = sz;
+    tail++;
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ];
+    while (head < tail) {
+      const cx = qx[head];
+      const cz = qz[head];
+      head++;
+      for (let d = 0; d < 8; d++) {
+        const dx = dirs[d][0];
+        const dz = dirs[d][1];
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+        const nIdx = nz * W + nx;
+        if (outMask[nIdx]) continue;
+        if (clearanceGrid[nIdx] < minClearance) continue;
+        if (dx !== 0 && dz !== 0) {
+          if (
+            clearanceGrid[cz * W + (cx + dx)] < minClearance ||
+            clearanceGrid[(cz + dz) * W + cx] < minClearance
+          ) {
+            continue;
+          }
+        }
+        outMask[nIdx] = 1;
+        qx[tail] = nx;
+        qz[tail] = nz;
+        tail++;
+      }
+    }
+  }
+
+  function buildFromModel(model) {
+    staticGrid.fill(0);
+    chairBaseGrid.fill(0);
+    staticAABBs.length = 0;
+    nonSofaStaticAABBs.length = 0;
+    allChairSlots.length = 0;
+
+    const tmpBox = new THREE.Box3();
+    model.traverse((child) => {
+      if (!child.isMesh) return;
+      const n = child.name || '';
+      const pName = child.parent && child.parent.name ? child.parent.name : '';
+      const full = pName ? `${pName}_${n}` : n;
+      const isChair = n.startsWith('Chair_') || pName.startsWith('Chair_');
+
+      tmpBox.setFromObject(child);
+      if (tmpBox.isEmpty()) return;
+      if (tmpBox.max.y <= 0.08 || tmpBox.min.y >= 1.80) return;
+
+      for (let k = 0; k < SKIP_OBSTACLE_KEYS.length; k++) {
+        if (full.includes(SKIP_OBSTACLE_KEYS[k])) return;
+      }
+
+      const x0 = tmpBox.min.x;
+      const x1 = tmpBox.max.x;
+      const z0 = tmpBox.min.z;
+      const z1 = tmpBox.max.z;
+
+      // Skip any stray exterior geometry outside the restaurant grid
+      if (x1 < X_MIN || x0 > X_MAX || z1 < Z_MIN || z0 > Z_MAX) return;
+
+      if (isChair) {
+        markRect(chairBaseGrid, x0, x1, z0, z1, 1);
+      } else {
+        markRect(staticGrid, x0, x1, z0, z1, 1);
+        staticAABBs.push(x0, x1, z0, z1);
+        const isSofaSeatMesh =
+          full.includes('Sofa_Seat') ||
+          full.includes('Sofa_Base') ||
+          full.includes('Banquette_Seat') ||
+          full.includes('Banquette_Base') ||
+          full.includes('ToeKick');
+        if (!isSofaSeatMesh) {
+          nonSofaStaticAABBs.push(x0, x1, z0, z1);
+        }
+      }
+    });
+
+    // Enforce hard restaurant perimeter walls so no NPC can ever leak outside hull/inboard walls
+    markRect(staticGrid, X_MIN, X_MAX, -0.06, Z_MAX, 1); // Portside exterior hull
+    markRect(staticGrid, X_MIN, X_MAX, Z_MIN, -17.42, 1); // Starboardside exterior wall
+    markRect(staticGrid, 41.05, X_MAX, Z_MIN, Z_MAX, 1); // Block 5 Aft exterior wall
+    // Forward exterior boundary (keep Central Corridor Z in [-9.75, -7.70] open for Forward walk-out!)
+    markRect(staticGrid, X_MIN, -2.02, -7.65, Z_MAX, 1);
+    markRect(staticGrid, X_MIN, -2.02, Z_MIN, -9.80, 1);
+
+    // Distance fields
+    runDistanceBFS((i) => staticGrid[i] > 0 || chairBaseGrid[i] > 0, clearanceGrid);
+    runDistanceBFS((i) => staticGrid[i] > 0, staticClearanceGrid);
+    runReachableFlood(2, reachable2);
+    runReachableFlood(1, reachable1);
+    ready = true;
+  }
+
+  function registerChairSlot(slot) {
+    if (slot && !slot.isSofa) {
+      allChairSlots.push(slot);
+    }
+  }
+
+  function getChairLiveBox(slot, outBox) {
+    const ox = slot.outDir.x * (slot.currentPull || 0);
+    const oz = slot.outDir.z * (slot.currentPull || 0);
+    outBox.x0 = slot.restBox2D.x0 + ox;
+    outBox.x1 = slot.restBox2D.x1 + ox;
+    outBox.z0 = slot.restBox2D.z0 + oz;
+    outBox.z1 = slot.restBox2D.z1 + oz;
+    return outBox;
+  }
+
+  // Exact continuous box-sweep clearance against all static AABBs and optionally all other chairs
+  function raycastClearance(ox, oz, dx, dz, halfW, ignoreChairName = null, includeChairs = true, maxDist = 3.0) {
+    let minD = maxDist;
+    // Check perimeter bounds first
+    if (dx > 0.5) minD = Math.min(minD, 41.05 - ox);
+    else if (dx < -0.5) minD = Math.min(minD, ox - (oz >= -9.75 && oz <= -7.70 ? -2.50 : -2.02));
+    if (dz > 0.5) minD = Math.min(minD, -0.06 - oz);
+    else if (dz < -0.5) minD = Math.min(minD, oz - -17.42);
+
+    const len = staticAABBs.length;
+    for (let i = 0; i < len; i += 4) {
+      const x0 = staticAABBs[i];
+      const x1 = staticAABBs[i + 1];
+      const z0 = staticAABBs[i + 2];
+      const z1 = staticAABBs[i + 3];
+      if (Math.abs(dx) > 0.5) {
+        if (z1 < oz - halfW || z0 > oz + halfW) continue;
+        const d = dx > 0 ? x0 - ox : ox - x1;
+        if (d >= -0.04 && d < minD) minD = d;
+      } else {
+        if (x1 < ox - halfW || x0 > ox + halfW) continue;
+        const d = dz > 0 ? z0 - oz : oz - z1;
+        if (d >= -0.04 && d < minD) minD = d;
+      }
+    }
+
+    if (includeChairs) {
+      for (let i = 0; i < allChairSlots.length; i++) {
+        const cs = allChairSlots[i];
+        if (ignoreChairName && cs.chairName === ignoreChairName) continue;
+        const b = cs.restBox2D;
+        if (Math.abs(dx) > 0.5) {
+          if (b.z1 < oz - halfW || b.z0 > oz + halfW) continue;
+          const d = dx > 0 ? b.x0 - ox : ox - b.x1;
+          if (d >= -0.04 && d < minD) minD = d;
+        } else {
+          if (b.x1 < ox - halfW || b.x0 > ox + halfW) continue;
+          const d = dz > 0 ? b.z0 - oz : oz - b.z1;
+          if (d >= -0.04 && d < minD) minD = d;
+        }
+      }
+    }
+    return Math.max(0, minD);
+  }
+
+  function isPointBlockedByStatic(x, z, radius = 0.16) {
+    if (z >= -0.06 - radius || z <= -17.42 + radius || x >= 41.05 - radius) return true;
+    if (x <= -2.02 + radius && (z < -9.75 + radius || z > -7.70 - radius)) return true;
+    const len = staticAABBs.length;
+    for (let i = 0; i < len; i += 4) {
+      const x0 = staticAABBs[i];
+      const x1 = staticAABBs[i + 1];
+      const z0 = staticAABBs[i + 2];
+      const z1 = staticAABBs[i + 3];
+      const cx = x < x0 ? x0 : x > x1 ? x1 : x;
+      const cz = z < z0 ? z0 : z > z1 ? z1 : z;
+      const dx = x - cx;
+      const dz = z - cz;
+      if (dx * dx + dz * dz < radius * radius) return true;
+    }
+    return false;
+  }
+
+  function isPointBlockedByOtherChairs(x, z, radius = 0.16, ignoreChairName = null) {
+    const r2 = radius * radius;
+    for (let i = 0; i < allChairSlots.length; i++) {
+      const cs = allChairSlots[i];
+      if (ignoreChairName && cs.chairName === ignoreChairName) continue;
+      const pull = cs.currentPull || 0;
+      const x0 = cs.restBox2D.x0 + cs.outDir.x * pull;
+      const x1 = cs.restBox2D.x1 + cs.outDir.x * pull;
+      const z0 = cs.restBox2D.z0 + cs.outDir.z * pull;
+      const z1 = cs.restBox2D.z1 + cs.outDir.z * pull;
+      const cx = x < x0 ? x0 : x > x1 ? x1 : x;
+      const cz = z < z0 ? z0 : z > z1 ? z1 : z;
+      const dx = x - cx;
+      const dz = z - cz;
+      if (dx * dx + dz * dz < r2) return true;
+    }
+    return false;
+  }
+
+  function isCellInPulledChair(ix, iz, ignoreChairName, activePulled) {
+    if (!activePulled || activePulled.length === 0) return false;
+    const wx = cellToWorldX(ix);
+    const wz = cellToWorldZ(iz);
+    const pad = 0.14;
+    for (let i = 0; i < activePulled.length; i++) {
+      const cs = activePulled[i];
+      if (ignoreChairName && cs.chairName === ignoreChairName) continue;
+      const pull = cs.currentPull || 0;
+      const x0 = cs.restBox2D.x0 + cs.outDir.x * pull - pad;
+      const x1 = cs.restBox2D.x1 + cs.outDir.x * pull + pad;
+      const z0 = cs.restBox2D.z0 + cs.outDir.z * pull - pad;
+      const z1 = cs.restBox2D.z1 + cs.outDir.z * pull + pad;
+      if (wx >= x0 && wx <= x1 && wz >= z0 && wz <= z1) return true;
+    }
+    return false;
+  }
+
+  // Continuous post-move anti-penetration projection so steering NEVER shoves an NPC into an obstacle!
+  function projectOutOfObstacles(pos, radius = 0.18, ignoreChairName = null) {
+    let x = pos.x;
+    let z = pos.z;
+    // Clamp inside restaurant perimeter (allowing Central Corridor exit tunnel)
+    z = Math.max(-17.42 + radius, Math.min(-0.06 - radius, z));
+    x = Math.min(41.05 - radius, x);
+    if (z < -9.75 + radius || z > -7.70 - radius) {
+      x = Math.max(-2.02 + radius, x);
+    } else {
+      x = Math.max(-2.55, x);
+    }
+
+    const r2 = radius * radius;
+    // 2 relaxation passes for corners
+    for (let pass = 0; pass < 2; pass++) {
+      const len = staticAABBs.length;
+      for (let i = 0; i < len; i += 4) {
+        const x0 = staticAABBs[i];
+        const x1 = staticAABBs[i + 1];
+        const z0 = staticAABBs[i + 2];
+        const z1 = staticAABBs[i + 3];
+        if (x < x0 - radius || x > x1 + radius || z < z0 - radius || z > z1 + radius) continue;
+        const cx = x < x0 ? x0 : x > x1 ? x1 : x;
+        const cz = z < z0 ? z0 : z > z1 ? z1 : z;
+        const dx = x - cx;
+        const dz = z - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < r2) {
+          if (d2 > 1e-8) {
+            const d = Math.sqrt(d2);
+            const push = radius - d + 0.004;
+            x += (dx / d) * push;
+            z += (dz / d) * push;
+          } else {
+            // Inside box: push out along nearest edge
+            const dl = Math.abs(x - x0);
+            const dr = Math.abs(x1 - x);
+            const db = Math.abs(z - z0);
+            const dt = Math.abs(z1 - z);
+            const m = Math.min(dl, dr, db, dt);
+            if (m === dl) x = x0 - radius - 0.005;
+            else if (m === dr) x = x1 + radius + 0.005;
+            else if (m === db) z = z0 - radius - 0.005;
+            else z = z1 + radius + 0.005;
+          }
+        }
+      }
+
+      for (let i = 0; i < allChairSlots.length; i++) {
+        const cs = allChairSlots[i];
+        if (ignoreChairName && cs.chairName === ignoreChairName) continue;
+        const pull = cs.currentPull || 0;
+        const x0 = cs.restBox2D.x0 + cs.outDir.x * pull;
+        const x1 = cs.restBox2D.x1 + cs.outDir.x * pull;
+        const z0 = cs.restBox2D.z0 + cs.outDir.z * pull;
+        const z1 = cs.restBox2D.z1 + cs.outDir.z * pull;
+        if (x < x0 - radius || x > x1 + radius || z < z0 - radius || z > z1 + radius) continue;
+        const cx = x < x0 ? x0 : x > x1 ? x1 : x;
+        const cz = z < z0 ? z0 : z > z1 ? z1 : z;
+        const dx = x - cx;
+        const dz = z - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < r2) {
+          if (d2 > 1e-8) {
+            const d = Math.sqrt(d2);
+            const push = radius - d + 0.004;
+            x += (dx / d) * push;
+            z += (dz / d) * push;
+          } else {
+            const dl = Math.abs(x - x0);
+            const dr = Math.abs(x1 - x);
+            const db = Math.abs(z - z0);
+            const dt = Math.abs(z1 - z);
+            const m = Math.min(dl, dr, db, dt);
+            if (m === dl) x = x0 - radius - 0.005;
+            else if (m === dr) x = x1 + radius + 0.005;
+            else if (m === db) z = z0 - radius - 0.005;
+            else z = z1 + radius + 0.005;
+          }
+        }
+      }
+    }
+    pos.x = x;
+    pos.z = z;
+  }
+
+  function snapToWalkable(x, z, minClearance = 2, maxRadiusCells = 28) {
+    const cx = Math.max(0, Math.min(W - 1, worldToCellX(x)));
+    const cz = Math.max(0, Math.min(H - 1, worldToCellZ(z)));
+    const mask = minClearance >= 2 ? reachable2 : reachable1;
+
+    const isGood = (ix, iz, reqClr, useMask) => {
+      if (!inBounds(ix, iz)) return false;
+      const id = idxOf(ix, iz);
+      if (clearanceGrid[id] < reqClr) return false;
+      if (useMask && !mask[id]) return false;
+      return true;
+    };
+
+    if (isGood(cx, cz, minClearance, true)) {
+      return new THREE.Vector3(cellToWorldX(cx), 0, cellToWorldZ(cz));
+    }
+
+    for (let r = 1; r <= maxRadiusCells; r++) {
+      let bestDist2 = Infinity;
+      let bestX = -1;
+      let bestZ = -1;
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+          const ix = cx + dx;
+          const iz = cz + dz;
+          if (!isGood(ix, iz, minClearance, true)) continue;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestDist2) {
+            bestDist2 = d2;
+            bestX = ix;
+            bestZ = iz;
+          }
+        }
+      }
+      if (bestX >= 0) {
+        return new THREE.Vector3(cellToWorldX(bestX), 0, cellToWorldZ(bestZ));
+      }
+    }
+
+    // Fallback to clearance >= 1 if area is a tight squeeze
+    if (minClearance > 1) {
+      return snapToWalkable(x, z, 1, maxRadiusCells);
+    }
+    return new THREE.Vector3(x, 0, z);
+  }
+
+  // Reusable A* scratch buffers (zero GC allocations per path query!)
+  const gScore = new Float32Array(TOTAL);
+  const cameFrom = new Int32Array(TOTAL);
+  const closedSet = new Uint32Array(TOTAL);
+  const openStamp = new Uint32Array(TOTAL);
+  let searchEpoch = 1;
+
+  // Binary Min-Heap for ultra-fast A* (<0.4ms across whole 44m restaurant!)
+  const heapNodes = new Int32Array(TOTAL);
+  const heapF = new Float32Array(TOTAL);
+  let heapSize = 0;
+
+  function heapPush(node, f) {
+    let i = heapSize++;
+    heapNodes[i] = node;
+    heapF[i] = f;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heapF[p] <= f) break;
+      heapNodes[i] = heapNodes[p];
+      heapF[i] = heapF[p];
+      i = p;
+    }
+    heapNodes[i] = node;
+    heapF[i] = f;
+  }
+
+  function heapPop() {
+    const top = heapNodes[0];
+    const lastN = heapNodes[--heapSize];
+    const lastF = heapF[heapSize];
+    if (heapSize > 0) {
+      let i = 0;
+      const half = heapSize >> 1;
+      while (i < half) {
+        let c = (i << 1) + 1;
+        const r = c + 1;
+        if (r < heapSize && heapF[r] < heapF[c]) c = r;
+        if (lastF <= heapF[c]) break;
+        heapNodes[i] = heapNodes[c];
+        heapF[i] = heapF[c];
+        i = c;
+      }
+      heapNodes[i] = lastN;
+      heapF[i] = lastF;
+    }
+    return top;
+  }
+
+  function hasClearLineOfSight(ax, az, bx, bz, minClr, ignoreChairName, activePulled) {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const dist = Math.hypot(dx, dz);
+    const steps = Math.max(2, Math.ceil(dist / 0.08));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const px = ax + dx * t;
+      const pz = az + dz * t;
+      const ix = worldToCellX(px);
+      const iz = worldToCellZ(pz);
+      if (!inBounds(ix, iz)) return false;
+      if (clearanceGrid[idxOf(ix, iz)] < minClr) return false;
+      if (isCellInPulledChair(ix, iz, ignoreChairName, activePulled)) return false;
+    }
+    return true;
+  }
+
+  function smoothPath(rawPts, ignoreChairName, activePulled) {
+    if (rawPts.length <= 2) return rawPts;
+    const out = [rawPts[0]];
+    let anchor = 0;
+    while (anchor < rawPts.length - 1) {
+      let furthest = anchor + 1;
+      // Check from far end backward for maximal clean straight line
+      const maxLook = Math.min(rawPts.length - 1, anchor + 38);
+      for (let j = maxLook; j > anchor + 1; j--) {
+        const a = rawPts[anchor];
+        const b = rawPts[j];
+        const aClr = clearanceGrid[idxOf(worldToCellX(a.x), worldToCellZ(a.z))];
+        const bClr = clearanceGrid[idxOf(worldToCellX(b.x), worldToCellZ(b.z))];
+        const reqClr = Math.min(2, aClr, bClr);
+        if (hasClearLineOfSight(a.x, a.z, b.x, b.z, Math.max(1, reqClr), ignoreChairName, activePulled)) {
+          furthest = j;
+          break;
+        }
+      }
+      out.push(rawPts[furthest]);
+      anchor = furthest;
+    }
+    return out;
+  }
+
+  function findPath(sx, sz, gx, gz, opts = {}) {
+    if (!ready) {
+      return [new THREE.Vector3(gx, 0, gz)];
+    }
+    const ignoreChairName = opts.ignoreChairName || null;
+    const activePulled = allChairSlots.filter((cs) => (cs.currentPull || 0) > 0.04);
+
+    // Snap start and goal to valid walkable grid cells
+    let sCellX = Math.max(0, Math.min(W - 1, worldToCellX(sx)));
+    let sCellZ = Math.max(0, Math.min(H - 1, worldToCellZ(sz)));
+    if (clearanceGrid[idxOf(sCellX, sCellZ)] < 1) {
+      const snappedS = snapToWalkable(sx, sz, 1, 18);
+      sCellX = worldToCellX(snappedS.x);
+      sCellZ = worldToCellZ(snappedS.z);
+    }
+
+    let gCellX = Math.max(0, Math.min(W - 1, worldToCellX(gx)));
+    let gCellZ = Math.max(0, Math.min(H - 1, worldToCellZ(gz)));
+    if (clearanceGrid[idxOf(gCellX, gCellZ)] < 1 || !reachable1[idxOf(gCellX, gCellZ)]) {
+      const snappedG = snapToWalkable(gx, gz, 1, 20);
+      gCellX = worldToCellX(snappedG.x);
+      gCellZ = worldToCellZ(snappedG.z);
+    }
+
+    const startIdx = idxOf(sCellX, sCellZ);
+    const goalIdx = idxOf(gCellX, gCellZ);
+    if (startIdx === goalIdx) {
+      return [new THREE.Vector3(gx, 0, gz)];
+    }
+
+    searchEpoch++;
+    if (searchEpoch >= 0xfffffffe) {
+      closedSet.fill(0);
+      openStamp.fill(0);
+      searchEpoch = 1;
+    }
+    const epoch = searchEpoch;
+    heapSize = 0;
+
+    gScore[startIdx] = 0;
+    cameFrom[startIdx] = -1;
+    openStamp[startIdx] = epoch;
+    const h0 = Math.hypot(gCellX - sCellX, gCellZ - sCellZ);
+    heapPush(startIdx, h0);
+
+    const neighbors = [
+      [1, 0, 1.0],
+      [-1, 0, 1.0],
+      [0, 1, 1.0],
+      [0, -1, 1.0],
+      [1, 1, 1.4142],
+      [1, -1, 1.4142],
+      [-1, 1, 1.4142],
+      [-1, -1, 1.4142],
+    ];
+
+    let found = false;
+    let bestFallbackIdx = startIdx;
+    let bestFallbackH = h0;
+    let iterations = 0;
+    const MAX_ITERS = 32000;
+
+    while (heapSize > 0 && iterations++ < MAX_ITERS) {
+      const cur = heapPop();
+      if (closedSet[cur] === epoch) continue;
+      closedSet[cur] = epoch;
+
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+
+      const cx = cur % W;
+      const cz = (cur - cx) / W;
+      const curG = gScore[cur];
+
+      const remH = Math.hypot(gCellX - cx, gCellZ - cz);
+      if (remH < bestFallbackH) {
+        bestFallbackH = remH;
+        bestFallbackIdx = cur;
+      }
+
+      for (let d = 0; d < 8; d++) {
+        const dx = neighbors[d][0];
+        const dz = neighbors[d][1];
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+        const nIdx = nz * W + nx;
+        if (closedSet[nIdx] === epoch) continue;
+
+        const clr = clearanceGrid[nIdx];
+        if (clr < 1) continue;
+
+        // Prevent diagonal corner clipping past any solid cell
+        if (dx !== 0 && dz !== 0) {
+          if (clearanceGrid[cz * W + (cx + dx)] < 1 || clearanceGrid[(cz + dz) * W + cx] < 1) {
+            continue;
+          }
+        }
+
+        // Strongly prefer wide centers of corridors & aisles; avoid hugging tables/walls/pulled chairs!
+        let stepCost = neighbors[d][2];
+        if (clr === 1) stepCost += 6.5;
+        else if (clr === 2) stepCost += 1.6;
+        else if (clr === 3) stepCost += 0.4;
+
+        if (activePulled.length > 0 && isCellInPulledChair(nx, nz, ignoreChairName, activePulled)) {
+          // Heavily penalize pulled-out chairs so walking NPCs detour cleanly around them!
+          if (nIdx !== goalIdx) stepCost += 14.0;
+        }
+
+        const candG = curG + stepCost;
+        if (openStamp[nIdx] !== epoch || candG < gScore[nIdx]) {
+          openStamp[nIdx] = epoch;
+          gScore[nIdx] = candG;
+          cameFrom[nIdx] = cur;
+          // Octile distance heuristic
+          const adx = Math.abs(gCellX - nx);
+          const adz = Math.abs(gCellZ - nz);
+          const h = (adx + adz) + (1.4142 - 2.0) * Math.min(adx, adz);
+          heapPush(nIdx, candG + h * 1.04);
+        }
+      }
+    }
+
+    const endIdx = found ? goalIdx : bestFallbackIdx;
+    const rev = [];
+    let trace = endIdx;
+    while (trace !== -1 && trace !== startIdx) {
+      const tx = trace % W;
+      const tz = (trace - tx) / W;
+      rev.push(new THREE.Vector3(cellToWorldX(tx), 0, cellToWorldZ(tz)));
+      trace = cameFrom[trace];
+    }
+    rev.push(new THREE.Vector3(sx, 0, sz));
+    rev.reverse();
+
+    const smoothed = smoothPath(rev, ignoreChairName, activePulled);
+    // Drop the starting point so waypoint[0] is the first forward step
+    if (smoothed.length > 1) smoothed.shift();
+    // Append exact world target if final cell is close and unobstructed
+    const last = smoothed[smoothed.length - 1];
+    if (last && Math.hypot(last.x - gx, last.z - gz) < 0.35 && !isPointBlockedByStatic(gx, gz, 0.14)) {
+      last.set(gx, 0, gz);
+    }
+    return smoothed;
+  }
+
+  // Precompute exact obstacle-aware pull distance, side-entry/exit geometry, & banquette sofa entry gaps
+  function analyzeTableSeats(entry) {
+    if (!ready || !entry || !entry.topBox || !entry.seatSlots) return;
+    const topBox = entry.topBox;
+
+    // Group freestanding chairs by side (outDir) so multi-chair rows know neighbor order
+    const chairsBySide = new Map();
+    for (const slot of entry.seatSlots) {
+      if (slot.isSofa) continue;
+      const key = `${Math.round(slot.outDir.x)},${Math.round(slot.outDir.z)}`;
+      if (!chairsBySide.has(key)) chairsBySide.set(key, []);
+      chairsBySide.get(key).push(slot);
+    }
+
+    // 1. Analyze every freestanding chair
+    for (const [, rowSlots] of chairsBySide) {
+      const refTan = rowSlots[0].tangent;
+      // Sort chairs along the row's tangent axis
+      rowSlots.sort((a, b) => {
+        const ta = a.chairCenter.x * refTan.x + a.chairCenter.z * refTan.z;
+        const tb = b.chairCenter.x * refTan.x + b.chairCenter.z * refTan.z;
+        return ta - tb;
+      });
+
+      const nRow = rowSlots.length;
+      for (let ri = 0; ri < nRow; ri++) {
+        const slot = rowSlots[ri];
+        const od = slot.outDir;
+        const tn = slot.tangent;
+        const rb = slot.restBox2D;
+
+        const chairBackCoord =
+          od.x !== 0
+            ? od.x > 0
+              ? rb.x1
+              : rb.x0
+            : od.z > 0
+            ? rb.z1
+            : rb.z0;
+        const outerX = od.x !== 0 ? chairBackCoord : slot.chairCenter.x;
+        const outerZ = od.z !== 0 ? chairBackCoord : slot.chairCenter.z;
+
+        const rearClearance = raycastClearance(outerX, outerZ, od.x, od.z, 0.22, slot.chairName, true, 3.0);
+        slot.rearClearance = rearClearance;
+
+        // Safe chair pull distance: 0.40m on open aisles, clamped cleanly to rearClearance - 0.05m!
+        const maxPull = Math.max(0.17, Math.min(0.40, rearClearance - 0.05));
+        slot.maxSafePull = maxPull;
+        slot.seatedChairOffset = 0.05;
+        slot.isTightRear = rearClearance < 0.56;
+        slot.sidePullMode = rearClearance < 0.84; // pull from beside backrest if room behind pulled chair < 0.44m
+
+        // Evaluate BOTH entry/exit sides (+1 and -1 along tangent)
+        const evalSide = (sgn) => {
+          const sx = tn.x * sgn;
+          const sz = tn.z * sgn;
+          const restSideClr = raycastClearance(
+            slot.chairCenter.x + sx * slot.chairHalfWidth,
+            slot.chairCenter.z + sz * slot.chairHalfWidth,
+            sx,
+            sz,
+            0.20,
+            slot.chairName,
+            true,
+            2.5
+          );
+          const staticSideClr = raycastClearance(
+            slot.chairCenter.x + sx * slot.chairHalfWidth,
+            slot.chairCenter.z + sz * slot.chairHalfWidth,
+            sx,
+            sz,
+            0.20,
+            slot.chairName,
+            false,
+            2.5
+          );
+          // Test corner point beside the pulled-out chair
+          const cornerOut = maxPull + (slot.isTightRear ? -0.02 : 0.14);
+          const cornerLat = sgn * (slot.chairHalfWidth + 0.28);
+          const cx = slot.chairCenter.x + od.x * cornerOut + tn.x * cornerLat;
+          const cz = slot.chairCenter.z + od.z * cornerOut + tn.z * cornerLat;
+          const cix = worldToCellX(cx);
+          const ciz = worldToCellZ(cz);
+          const cornerStaticClr = inBounds(cix, ciz) ? staticClearanceGrid[idxOf(cix, ciz)] : 0;
+          const cornerReach = inBounds(cix, ciz) && reachable1[idxOf(cix, ciz)] ? 1 : 0;
+          const cornerBlockedStatic = isPointBlockedByStatic(cx, cz, 0.16) ? 1 : 0;
+
+          let score =
+            restSideClr * 2.2 +
+            staticSideClr * 1.4 +
+            cornerStaticClr * 0.45 +
+            cornerReach * 2.5 -
+            cornerBlockedStatic * 6.0;
+          // Prefer outer open end for end-of-row chairs so tablemates fan out naturally
+          if (nRow >= 2 && ri === 0 && sgn < 0) score += 0.9;
+          if (nRow >= 2 && ri === nRow - 1 && sgn > 0) score += 0.9;
+          return { score, cx, cz, restSideClr, staticSideClr };
+        };
+
+        const plusInfo = evalSide(1);
+        const minusInfo = evalSide(-1);
+        const entrySide = plusInfo.score >= minusInfo.score ? 1 : -1;
+        slot.entrySide = entrySide;
+        slot.rowIndex = ri;
+        slot.rowCount = nRow;
+
+        // Exact key positions for chair choreography:
+        // 1) Seated dining pos (chair at seatedChairOffset = 0.05m)
+        slot.seatedDiningPos = new THREE.Vector3(
+          slot.seatPos.x + od.x * slot.seatedChairOffset,
+          0,
+          slot.seatPos.z + od.z * slot.seatedChairOffset
+        );
+        // 2) Seated on FULLY PULLED-OUT chair (pull = maxSafePull)
+        slot.seatedPulledPos = new THREE.Vector3(
+          slot.seatPos.x + od.x * maxPull,
+          0,
+          slot.seatPos.z + od.z * maxPull
+        );
+        // 3) Standing upright cleanly in the gap in front of pulled-out chair cushion!
+        //    Guaranteed >= 23cm outside tabletop edge (so knees/shins NEVER touch table!)
+        const minClearFromTable = 0.23;
+        const seatPullAlongOut =
+          od.x !== 0 ? slot.seatedPulledPos.x * od.x : slot.seatedPulledPos.z * od.z;
+        const tableEdgeSigned = slot.tableEdgeCoord * (od.x !== 0 ? od.x : od.z);
+        const standOutSigned = Math.max(
+          tableEdgeSigned + minClearFromTable,
+          seatPullAlongOut - 0.24
+        );
+        slot.standInGapPos =
+          od.x !== 0
+            ? new THREE.Vector3(standOutSigned * od.x, 0, slot.chairCenter.z)
+            : new THREE.Vector3(slot.chairCenter.x, 0, standOutSigned * od.z);
+
+        // 4) Side corner position beside the pulled-out chair (open side clear of backrest & table!)
+        const latDist = slot.chairHalfWidth + 0.28;
+        const cornerOutOffset = slot.isTightRear ? maxPull - 0.08 : maxPull + 0.14;
+        const rawSideCorner = new THREE.Vector3(
+          slot.chairCenter.x + od.x * cornerOutOffset + tn.x * entrySide * latDist,
+          0,
+          slot.chairCenter.z + od.z * cornerOutOffset + tn.z * entrySide * latDist
+        );
+        slot.sideCornerPos = rawSideCorner;
+
+        // 5) Pull-start / pull-end & push-start / push-end standing positions!
+        const chairBackSigned = chairBackCoord * (od.x !== 0 ? od.x : od.z);
+        if (!slot.isTightRear && !slot.sidePullMode) {
+          // Plenty of open aisle behind chair (>= 0.84m): stand neatly behind backrest & step back WITH pull!
+          const startSigned = chairBackSigned + 0.27;
+          const endSigned = chairBackSigned + maxPull + 0.27;
+          const slightLat = entrySide * 0.12;
+          slot.pullStartPos =
+            od.x !== 0
+              ? new THREE.Vector3(startSigned * od.x, 0, slot.chairCenter.z + tn.z * slightLat)
+              : new THREE.Vector3(slot.chairCenter.x + tn.x * slightLat, 0, startSigned * od.z);
+          slot.pullEndPos =
+            od.x !== 0
+              ? new THREE.Vector3(endSigned * od.x, 0, slot.chairCenter.z + tn.z * slightLat)
+              : new THREE.Vector3(slot.chairCenter.x + tn.x * slightLat, 0, endSigned * od.z);
+          slot.pullFaceYaw = slot.faceYaw;
+        } else if (!slot.isTightRear) {
+          // Moderate rear space (0.56..0.84m): stand slightly beside backrest so pulled chair glides cleanly past!
+          const sideBackSigned = chairBackSigned + maxPull * 0.65 + 0.10;
+          const latBeside = entrySide * (slot.chairHalfWidth + 0.24);
+          const besidePos =
+            od.x !== 0
+              ? new THREE.Vector3(sideBackSigned * od.x, 0, slot.chairCenter.z + tn.z * latBeside)
+              : new THREE.Vector3(slot.chairCenter.x + tn.x * latBeside, 0, sideBackSigned * od.z);
+          slot.pullStartPos = snapToWalkable(besidePos.x, besidePos.z, 1, 8);
+          slot.pullEndPos = slot.pullStartPos.clone();
+          slot.pullFaceYaw = Math.atan2(
+            slot.chairCenter.x - slot.pullStartPos.x,
+            slot.chairCenter.z - slot.pullStartPos.z
+          );
+        } else {
+          // Tight-rear chair (wall / pillar / grille within 0.23..0.55m behind backrest):
+          // Approach from the open aisle end along the table row, then slip beside own chair — NEVER step inside the wall!
+          const rowEndIdx = entrySide > 0 ? nRow - 1 : 0;
+          const endChair = rowSlots[rowEndIdx];
+          const aisleOutSigned = chairBackSigned - 0.10;
+          const endTan = endChair.chairCenter.x * tn.x + endChair.chairCenter.z * tn.z;
+          const selfTan = slot.chairCenter.x * tn.x + slot.chairCenter.z * tn.z;
+          const aisleTan = endTan + entrySide * (endChair.chairHalfWidth + 0.38);
+          const besideTan = selfTan + entrySide * (slot.chairHalfWidth + 0.28);
+
+          const rawRowAisle =
+            od.x !== 0
+              ? new THREE.Vector3(aisleOutSigned * od.x, 0, aisleTan * tn.z)
+              : new THREE.Vector3(aisleTan * tn.x, 0, aisleOutSigned * od.z);
+          slot.tightRowAislePos = snapToWalkable(rawRowAisle.x, rawRowAisle.z, 2, 16);
+
+          // Position right beside this chair (within arm's reach of its backrest, never telekinetic!)
+          const rawBeside =
+            od.x !== 0
+              ? new THREE.Vector3((standOutSigned + 0.10) * od.x, 0, besideTan * tn.z)
+              : new THREE.Vector3(besideTan * tn.x, 0, (standOutSigned + 0.10) * od.z);
+          slot.pullStartPos = rawBeside;
+          slot.pullEndPos = rawBeside.clone();
+          slot.sideCornerPos =
+            od.x !== 0
+              ? new THREE.Vector3(standOutSigned * od.x, 0, besideTan * tn.z)
+              : new THREE.Vector3(besideTan * tn.x, 0, standOutSigned * od.z);
+          slot.pullFaceYaw = Math.atan2(
+            slot.chairCenter.x - rawBeside.x,
+            slot.chairCenter.z - rawBeside.z
+          );
+          // Order tight-rear row: inner-most enters FIRST, outer-most exits FIRST!
+          slot.tightOrderEnter = entrySide > 0 ? ri : nRow - 1 - ri;
+          slot.tightOrderExit = nRow - 1 - slot.tightOrderEnter;
+        }
+
+        // Verify non-tight pullStartPos / pullEndPos are always on reachable unobstructed floor points
+        if (!slot.isTightRear) {
+          if (isPointBlockedByStatic(slot.pullStartPos.x, slot.pullStartPos.z, 0.16)) {
+            slot.pullStartPos = snapToWalkable(slot.pullStartPos.x, slot.pullStartPos.z, 1, 14);
+            slot.pullEndPos = slot.pullStartPos.clone();
+          }
+          if (isPointBlockedByStatic(slot.pullEndPos.x, slot.pullEndPos.z, 0.16)) {
+            slot.pullEndPos = snapToWalkable(slot.pullEndPos.x, slot.pullEndPos.z, 1, 10);
+          }
+        }
+      }
+    }
+
+    // 2. Analyze every banquette sofa seat (if table has a sofa side)
+    const sofaSlots = entry.seatSlots.filter((s) => s.isSofa);
+    if (sofaSlots.length > 0) {
+      const refTan = sofaSlots[0].tangent;
+      const toSofa = sofaSlots[0].outDir; // table -> sofa wall
+      const toAisle = sofaSlots[0].sofaFaceDir; // sofa -> table -> open aisle
+
+      sofaSlots.sort((a, b) => {
+        const ta = a.seatPos.x * refTan.x + a.seatPos.z * refTan.z;
+        const tb = b.seatPos.x * refTan.x + b.seatPos.z * refTan.z;
+        return ta - tb;
+      });
+
+      // Measure both table ends (+1 and -1 along tangent) to find open side gaps!
+      const tanAxisX = Math.abs(refTan.x) > 0.5;
+      const tableTanMin = tanAxisX ? topBox.min.x : topBox.min.z;
+      const tableTanMax = tanAxisX ? topBox.max.x : topBox.max.z;
+      const tableMidOut = tanAxisX ? entry.center.z : entry.center.x;
+      const sofaEdgeSigned = sofaSlots[0].tableEdgeCoord * (toSofa.x !== 0 ? toSofa.x : toSofa.z);
+      const aisleEdgeCoord =
+        toAisle.x !== 0
+          ? toAisle.x > 0
+            ? topBox.max.x
+            : topBox.min.x
+          : toAisle.z > 0
+          ? topBox.max.z
+          : topBox.min.z;
+
+      const isSegmentClearOfNonSofaStatic = (ax, az, bx, bz, rad = 0.11) => {
+        const dist = Math.hypot(bx - ax, bz - az);
+        const steps = Math.max(2, Math.ceil(dist / 0.05));
+        const r2 = rad * rad;
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const px = ax + (bx - ax) * t;
+          const pz = az + (bz - az) * t;
+          if (pz >= -0.06 - rad || pz <= -17.42 + rad || px >= 41.05 - rad) return false;
+          if (px <= -2.02 + rad && (pz < -9.75 + rad || pz > -7.70 - rad)) return false;
+          const len = nonSofaStaticAABBs.length;
+          for (let i = 0; i < len; i += 4) {
+            const x0 = nonSofaStaticAABBs[i];
+            const x1 = nonSofaStaticAABBs[i + 1];
+            const z0 = nonSofaStaticAABBs[i + 2];
+            const z1 = nonSofaStaticAABBs[i + 3];
+            const cx = px < x0 ? x0 : px > x1 ? x1 : px;
+            const cz = pz < z0 ? z0 : pz > z1 ? z1 : pz;
+            const ddx = px - cx;
+            const ddz = pz - cz;
+            if (ddx * ddx + ddz * ddz < r2) return false;
+          }
+        }
+        return true;
+      };
+
+      const evalSofaEnd = (sgn) => {
+        // World direction of this end
+        const dx = refTan.x * sgn;
+        const dz = refTan.z * sgn;
+        const endCoord = dx + dz > 0 ? tableTanMax : tableTanMin;
+        const rayX = tanAxisX ? endCoord + Math.sign(dx) * 0.02 : tableMidOut;
+        const rayZ = tanAxisX ? tableMidOut : endCoord + Math.sign(dz) * 0.02;
+        const gapWidth = raycastClearance(rayX, rayZ, dx, dz, 0.22, null, false, 2.0);
+        // Also check clearance slightly toward sofa legroom band
+        const legRayX = tanAxisX
+          ? endCoord + Math.sign(dx) * 0.02
+          : (sofaEdgeSigned + 0.14) * toSofa.x;
+        const legRayZ = tanAxisX
+          ? (sofaEdgeSigned + 0.14) * toSofa.z
+          : endCoord + Math.sign(dz) * 0.02;
+        const legGapWidth = raycastClearance(legRayX, legRayZ, dx, dz, 0.12, null, false, 2.0);
+        // Check aisle-side ray (0.28m past table corner toward aisle) to detect enclosing return walls/hulls/partitions!
+        const aisleEdgeSigned = aisleEdgeCoord * (toAisle.x !== 0 ? toAisle.x : toAisle.z);
+        const aisleRayX = tanAxisX
+          ? endCoord + Math.sign(dx) * 0.02
+          : (aisleEdgeSigned + 0.28) * toAisle.x;
+        const aisleRayZ = tanAxisX
+          ? (aisleEdgeSigned + 0.28) * toAisle.z
+          : endCoord + Math.sign(dz) * 0.02;
+        const aisleWallDist = raycastClearance(aisleRayX, aisleRayZ, dx, dz, 0.18, null, false, 2.0);
+        const wallTrapped = aisleWallDist < 0.44;
+
+        const effGap = Math.min(gapWidth, legGapWidth);
+        const halfShift = Math.min(0.36, Math.max(0.13, effGap * 0.5));
+        const gapTanCoord = endCoord + (dx + dz) * halfShift;
+
+        // Verify straight outward path from sofa legroom gap to open aisle has ZERO wall/partition intersection!
+        const midX = tanAxisX ? gapTanCoord : (sofaEdgeSigned + 0.14) * toSofa.x;
+        const midZ = tanAxisX ? (sofaEdgeSigned + 0.14) * toSofa.z : gapTanCoord;
+        const outX = tanAxisX ? gapTanCoord : (aisleEdgeSigned + 0.78) * toAisle.x;
+        const outZ = tanAxisX ? (aisleEdgeSigned + 0.78) * toAisle.z : gapTanCoord;
+        const outClear = isSegmentClearOfNonSofaStatic(midX, midZ, outX, outZ, 0.11);
+
+        const isOpen = effGap >= 0.24 && outClear && !wallTrapped;
+        return { sgn, effGap, isOpen, gapTanCoord };
+      };
+
+      const negEnd = evalSofaEnd(-1);
+      const posEnd = evalSofaEnd(1);
+
+      const nSofa = sofaSlots.length;
+      for (let si = 0; si < nSofa; si++) {
+        const slot = sofaSlots[si];
+        let chosenEnd;
+        if (negEnd.isOpen && posEnd.isOpen) {
+          if (nSofa === 1) {
+            chosenEnd = posEnd.effGap >= negEnd.effGap ? posEnd : negEnd;
+          } else {
+            // Two seats on a sofa with BOTH ends open: each guest uses their own nearest side!
+            chosenEnd = si === 0 ? negEnd : posEnd;
+          }
+          slot.sofaSharedGap = false;
+          slot.sofaEnterOrder = 0;
+          slot.sofaExitOrder = 0;
+        } else if (posEnd.isOpen) {
+          chosenEnd = posEnd;
+          slot.sofaSharedGap = nSofa > 1;
+          // Inner seat (si = 0, farther from +1 end) enters FIRST, exits SECOND!
+          slot.sofaEnterOrder = si;
+          slot.sofaExitOrder = nSofa - 1 - si;
+        } else if (negEnd.isOpen) {
+          chosenEnd = negEnd;
+          slot.sofaSharedGap = nSofa > 1;
+          // Inner seat (si = nSofa-1, farther from -1 end) enters FIRST, exits SECOND!
+          slot.sofaEnterOrder = nSofa - 1 - si;
+          slot.sofaExitOrder = si;
+        } else {
+          // Extreme fallback: pick wider side
+          chosenEnd = posEnd.effGap >= negEnd.effGap ? posEnd : negEnd;
+          slot.sofaSharedGap = nSofa > 1;
+          slot.sofaEnterOrder = si;
+          slot.sofaExitOrder = nSofa - 1 - si;
+        }
+
+        slot.sofaEntryEndSign = chosenEnd.sgn;
+        slot.sofaGapWidth = chosenEnd.effGap;
+
+        const legLaneSigned = sofaEdgeSigned + 0.16;
+        const aisleOutSigned =
+          aisleEdgeCoord * (toAisle.x !== 0 ? toAisle.x : toAisle.z) + 0.78;
+        const seatTanCoord = tanAxisX ? slot.seatPos.x : slot.seatPos.z;
+
+        const makeVec = (outSigned, outDirVec, tanCoord) =>
+          tanAxisX
+            ? new THREE.Vector3(tanCoord, 0, outSigned * outDirVec.z)
+            : new THREE.Vector3(outSigned * outDirVec.x, 0, tanCoord);
+
+        const rawAisle = makeVec(aisleOutSigned, toAisle, chosenEnd.gapTanCoord);
+        slot.sofaAislePos = snapToWalkable(rawAisle.x, rawAisle.z, 2, 16);
+        slot.sofaGapOuterPos = makeVec(
+          aisleEdgeCoord * (toAisle.x !== 0 ? toAisle.x : toAisle.z) + 0.10,
+          toAisle,
+          chosenEnd.gapTanCoord
+        );
+        slot.sofaGapMidPos = makeVec(legLaneSigned, toSofa, chosenEnd.gapTanCoord);
+        slot.sofaStandPos = makeVec(legLaneSigned, toSofa, seatTanCoord);
+        // Leg 1 (passing through side gap between tables): face tangent so slim chest-to-back depth (~22cm) clears gap!
+        slot.sofaGapSlipYaw = Math.atan2(refTan.x, refTan.z);
+        // Leg 2 (sidestepping along front of sofa cushion): face table (back to sofa backrest) so slim depth clears table edge!
+        slot.sofaBenchSlipYaw = slot.faceYaw;
+      }
+    }
+  }
+
+  // Pick a verified obstacle-free spawn point on the walkable floor near the camera or corridor!
+  function findSafeSpawnPoint(entry, idx, total, usedSpawns) {
+    const tCenter = entry.center;
+    const camPos = activeCamera.position;
+    let dir = new THREE.Vector3(camPos.x - tCenter.x, 0, camPos.z - tCenter.z);
+    if (dir.lengthSq() < 0.25 || currentCamMode === 'top2d') {
+      dir.set(-0.6, 0, Math.sign(-8.73 - tCenter.z) || 1);
+    }
+    dir.normalize();
+    const right = new THREE.Vector3(-dir.z, 0, dir.x);
+    const latOffset = (idx - (total - 1) * 0.5) * 0.58;
+    const depthOffset = 2.6 + (idx % 3) * 0.55;
+
+    let hx = tCenter.x + dir.x * depthOffset + right.x * latOffset;
+    let hz = tCenter.z + dir.z * depthOffset + right.z * latOffset;
+
+    if (currentCamMode === 'walk') {
+      const camDist = Math.hypot(camPos.x - tCenter.x, camPos.z - tCenter.z);
+      if (camDist < 7.0) {
+        const fwd = new THREE.Vector3(-Math.sin(walkYaw), 0, -Math.cos(walkYaw));
+        const rgt = new THREE.Vector3(Math.cos(walkYaw), 0, -Math.sin(walkYaw));
+        const sideSign = idx % 2 === 0 ? 1 : -1;
+        hx = camPos.x - fwd.x * (2.0 + (idx % 2) * 0.5) + rgt.x * sideSign * (0.9 + idx * 0.22);
+        hz = camPos.z - fwd.z * (2.0 + (idx % 2) * 0.5) + rgt.z * sideSign * (0.9 + idx * 0.22);
+      }
+    }
+
+    // Keep Block 5 interior spawns forward of the Aft Glass Wall (x < 37.5) so guests don't spawn behind the glass partition
+    if (tCenter.x > 28.0 && tCenter.x < 37.8 && hx > 37.3) {
+      hx = Math.min(hx, 30.8);
+    }
+
+    const cx0 = Math.max(0, Math.min(W - 1, worldToCellX(hx)));
+    const cz0 = Math.max(0, Math.min(H - 1, worldToCellZ(hz)));
+
+    // Search expanding rings for a clean reachable cell (clearance >= 3 preferred, >= 2 fallback)
+    // that isn't stacked on top of another guest's spawn!
+    for (const reqClr of [3, 2]) {
+      for (let r = 0; r <= 48; r += 2) {
+        let bestScore = Infinity;
+        let bestX = -1;
+        let bestZ = -1;
+        for (let dz = -r; dz <= r; dz += 2) {
+          for (let dx = -r; dx <= r; dx += 2) {
+            if (r > 0 && Math.abs(dx) < r && Math.abs(dz) < r) continue;
+            const ix = cx0 + dx;
+            const iz = cz0 + dz;
+            if (!inBounds(ix, iz)) continue;
+            const id = idxOf(ix, iz);
+            if (!reachable2[id] || clearanceGrid[id] < reqClr) continue;
+            const wx = cellToWorldX(ix);
+            const wz = cellToWorldZ(iz);
+            // Must not spawn on top of target table or too far behind Aft Glass Wall
+            if (tCenter.x < 37.8 && wx > 37.4) continue;
+            const distToTable = Math.hypot(wx - tCenter.x, wz - tCenter.z);
+            if (distToTable < 1.55) continue;
+            let tooClose = false;
+            for (let u = 0; u < usedSpawns.length; u++) {
+              if (Math.hypot(wx - usedSpawns[u].x, wz - usedSpawns[u].z) < 0.62) {
+                tooClose = true;
+                break;
+              }
+            }
+            if (tooClose) continue;
+            const score = Math.hypot(dx, dz) + Math.abs(distToTable - 3.2) * 1.4;
+            if (score < bestScore) {
+              bestScore = score;
+              bestX = wx;
+              bestZ = wz;
+            }
+          }
+        }
+        if (bestX > -999 && bestScore < Infinity) {
+          const pt = new THREE.Vector3(bestX, 0, bestZ);
+          usedSpawns.push(pt);
+          return pt;
+        }
+      }
+    }
+
+    // Ultimate guaranteed fallback: Central Corridor near table's X
+    const corrX = Math.max(-1.0, Math.min(30.4, tCenter.x));
+    const fb = snapToWalkable(corrX + (idx % 3 - 1) * 0.55, -8.73 + ((idx % 2) * 2 - 1) * 0.35, 2, 30);
+    usedSpawns.push(fb);
+    return fb;
+  }
+
+  return {
+    buildFromModel,
+    registerChairSlot,
+    analyzeTableSeats,
+    raycastClearance,
+    isPointBlockedByStatic,
+    isPointBlockedByOtherChairs,
+    projectOutOfObstacles,
+    snapToWalkable,
+    findPath,
+    findSafeSpawnPoint,
+    getChairLiveBox,
+    get isReady() {
+      return ready;
+    },
+  };
+})();
+
 gltfLoader.load(
   './arlecchino_block1.glb?v=20261028b',
   (gltf) => {
@@ -2686,6 +3918,9 @@ gltfLoader.load(
 
     model.updateMatrixWorld(true);
 
+    // Build exact 3D-geometry-derived 2D Navigation Grid & Obstacle Map BEFORE static mesh batching!
+    interiorNav.buildFromModel(model);
+
     for (const meta of TABLE_CATALOG) {
       const entry = tableRegistry.get(meta.num);
       if (!entry || !entry.topMesh) continue;
@@ -2693,14 +3928,17 @@ gltfLoader.load(
       const topBox = new THREE.Box3().setFromObject(entry.topMesh);
       topBox.getCenter(entry.center);
       topBox.getSize(entry.size);
+      entry.topBox = topBox.clone();
 
       // Build exact 3D seat slots (freestanding movable chairs + opposite banquette sofa seats if any)
       const cBox = new THREE.Box3();
       const cCenter = new THREE.Vector3();
+      const cSize = new THREE.Vector3();
       const sortedChairs = Array.from(entry.chairNodes).sort((a, b) => a.name.localeCompare(b.name));
       for (const chairObj of sortedChairs) {
         cBox.setFromObject(chairObj);
         cBox.getCenter(cCenter);
+        cBox.getSize(cSize);
         const dx = cCenter.x - entry.center.x;
         const dz = cCenter.z - entry.center.z;
         const normDx = Math.abs(dx) / Math.max(0.45, entry.size.x);
@@ -2709,34 +3947,92 @@ gltfLoader.load(
           normDx > normDz
             ? new THREE.Vector3(Math.sign(dx) || 1, 0, 0)
             : new THREE.Vector3(0, 0, Math.sign(dz) || 1);
-        entry.seatSlots.push({
+        const tangent = new THREE.Vector3(-outDir.z, 0, outDir.x);
+        const tableEdgeCoord =
+          outDir.x !== 0
+            ? outDir.x > 0
+              ? topBox.max.x
+              : topBox.min.x
+            : outDir.z > 0
+            ? topBox.max.z
+            : topBox.min.z;
+        const chairDepth = outDir.x !== 0 ? cSize.x : cSize.z;
+        const chairHalfWidth = (outDir.x !== 0 ? cSize.z : cSize.x) * 0.5;
+        const restBox2D = { x0: cBox.min.x, x1: cBox.max.x, z0: cBox.min.z, z1: cBox.max.z };
+
+        const slot = {
+          isSofa: false,
+          tableNum: meta.num,
+          chairName: chairObj.name,
           chairObj,
           restPos: chairObj.position.clone(),
-          seatPos: new THREE.Vector3(
-            cCenter.x + outDir.x * 0.08,
-            0,
-            cCenter.z + outDir.z * 0.08
-          ),
+          restBox2D,
+          chairCenter: cCenter.clone(),
+          chairDepth,
+          chairHalfWidth,
+          tableEdgeCoord,
           outDir,
+          tangent,
+          // Exact hips position on chair cushion when chair is at restPos (pullOffset = 0)
+          seatPos: new THREE.Vector3(
+            cCenter.x + outDir.x * 0.05,
+            0,
+            cCenter.z + outDir.z * 0.05
+          ),
           faceYaw: Math.atan2(-outDir.x, -outDir.z),
-        });
+          currentPull: 0,
+          ownerNpc: null,
+        };
+        entry.seatSlots.push(slot);
+        interiorNav.registerChairSlot(slot);
       }
 
-      // If table has banquette sofa seats (seatSlots < meta.pax), add mirrored banquette slots across table center
+      // If table has banquette sofa seats (seatSlots < meta.pax), build exact sofa seat slots facing table
       const freeCount = entry.seatSlots.length;
       for (let i = 0; entry.seatSlots.length < entry.meta.pax && i < freeCount; i++) {
         const src = entry.seatSlots[i];
-        const sofaOut = src.outDir.clone().negate();
+        const tableToSofaDir = src.outDir.clone().negate(); // points from table toward sofa wall
+        const sofaFaceDir = src.outDir.clone(); // seated sofa guest faces toward table
+        const tangent = new THREE.Vector3(-sofaFaceDir.z, 0, sofaFaceDir.x);
+        const sofaTableEdgeCoord =
+          tableToSofaDir.x !== 0
+            ? tableToSofaDir.x > 0
+              ? topBox.max.x
+              : topBox.min.x
+            : tableToSofaDir.z > 0
+            ? topBox.max.z
+            : topBox.min.z;
+
+        // Place hips cleanly on the banquette sofa cushion (~0.28m past tabletop edge toward backrest)
+        const sofaSeatPos =
+          tableToSofaDir.x !== 0
+            ? new THREE.Vector3(
+                sofaTableEdgeCoord + tableToSofaDir.x * 0.28,
+                0,
+                src.chairCenter.z
+              )
+            : new THREE.Vector3(
+                src.chairCenter.x,
+                0,
+                sofaTableEdgeCoord + tableToSofaDir.z * 0.28
+              );
+
         entry.seatSlots.push({
+          isSofa: true,
+          tableNum: meta.num,
+          chairName: `Sofa_${meta.num}_${i}`,
           chairObj: null,
           restPos: null,
-          seatPos: new THREE.Vector3(
-            2 * entry.center.x - src.seatPos.x,
-            0,
-            2 * entry.center.z - src.seatPos.z
-          ),
-          outDir: sofaOut,
-          faceYaw: Math.atan2(-sofaOut.x, -sofaOut.z),
+          restBox2D: null,
+          chairCenter: sofaSeatPos.clone(),
+          tableEdgeCoord: sofaTableEdgeCoord,
+          outDir: tableToSofaDir, // direction from table toward sofa wall
+          sofaFaceDir,
+          tangent,
+          seatPos: sofaSeatPos,
+          faceYaw: Math.atan2(sofaFaceDir.x, sofaFaceDir.z),
+          currentPull: 0,
+          ownerNpc: null,
         });
       }
 
@@ -2817,6 +4113,14 @@ gltfLoader.load(
       entry.labelEl = markerEl;
     }
 
+    // Second pass: analyze all 77 tables' seats AFTER all 291 chairs are registered!
+    for (const meta of TABLE_CATALOG) {
+      const entry = tableRegistry.get(meta.num);
+      if (entry) {
+        interiorNav.analyzeTableSeats(entry);
+      }
+    }
+
     // Batch 1,810 static interior meshes into ~24 material draw calls!
     batchStaticMeshesInGroup(model, mainStaticMeshes, mainInteriorBatchGroup);
     const batchedCeil = batchStaticMeshesInGroup(model, ceilingMeshes, ceilingBatchGroup);
@@ -2848,7 +4152,8 @@ gltfLoader.load(
 );
 
 // ============================================================================
-// 4B. REALISTIC EUROPEAN 3D NPC CROWD & CHAIR INTERACTION SYSTEM (15 HUMANS)
+// 4B. REALISTIC EUROPEAN 3D NPC CROWD, OBSTACLE-AVOIDING A* NAVIGATION &
+//     PHYSICAL CHAIR / BANQUETTE SOFA CHOREOGRAPHY SYSTEM (15 HUMANS)
 //     Loaded from separate ./arlecchino_npcs_european.glb
 // ============================================================================
 const npcCrowdSystem = (() => {
@@ -2882,7 +4187,7 @@ const npcCrowdSystem = (() => {
   let spawnCounter = 0;
 
   gltfLoader.load(
-    './arlecchino_npcs_european.glb?v=20261028c',
+    './arlecchino_npcs_european.glb?v=20261129b',
     (gltf) => {
       for (const clip of gltf.animations || []) {
         clipMap.set(clip.name, clip);
@@ -2905,6 +4210,23 @@ const npcCrowdSystem = (() => {
     }
   );
 
+  function smoothstep(t) {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  }
+
+  function wrapAngle(a) {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+
+  function rotateYawToward(npc, targetYaw, dt, rate = 9.5) {
+    const diff = wrapAngle(targetYaw - npc.root.rotation.y);
+    npc.root.rotation.y += diff * Math.min(1.0, dt * rate);
+    return Math.abs(diff);
+  }
+
   function pickGuestCast(slots) {
     const men = NPC_DEFS.filter((d) => d.arch === 'Man');
     const women = NPC_DEFS.filter((d) => d.arch === 'Woman');
@@ -2915,16 +4237,16 @@ const npcCrowdSystem = (() => {
     const count = slots.length;
     const chosen = new Array(count);
 
-    // Determine how many children to include (1-2 kids for 4+ pax tables, occasional kid for 2-pax)
+    // Include 1-2 kids for 4+ pax tables, occasional kid for 2-pax
     let kidTarget = 0;
     if (count >= 6) kidTarget = 2;
-    else if (count >= 4) kidTarget = (spawnCounter % 2 === 0) ? 2 : 1;
+    else if (count >= 4) kidTarget = spawnCounter % 2 === 0 ? 2 : 1;
     else if (count >= 2 && spawnCounter % 3 === 1) kidTarget = 1;
 
-    // Assign kids preferentially to freestanding chairs (chairObj != null) so climb/hop animations shine
+    // Assign kids preferentially to open freestanding chairs so climb/hop animations shine
     let kidsPlaced = 0;
     for (let i = 0; i < count && kidsPlaced < kidTarget; i++) {
-      if (slots[i].chairObj) {
+      if (slots[i].chairObj && !slots[i].isTightRear) {
         const kDef =
           kidsPlaced === 0
             ? allKids[(spawnCounter + i) % allKids.length]
@@ -2948,43 +4270,13 @@ const npcCrowdSystem = (() => {
     return chosen;
   }
 
-  function computeSpawnPosition(entry, slot, idx, total) {
-    const tCenter = entry.center;
-    const camPos = activeCamera.position;
-    let dirToCam = new THREE.Vector3(camPos.x - tCenter.x, 0, camPos.z - tCenter.z);
-    if (dirToCam.lengthSq() < 0.25 || currentCamMode === 'top2d') {
-      // In overhead 2D mode, spawn from the Central Corridor side (z = -8.73)
-      dirToCam.set(-0.6, 0, Math.sign(-8.73 - tCenter.z) || 1);
-    }
-    dirToCam.normalize();
-    const rightVec = new THREE.Vector3(-dirToCam.z, 0, dirToCam.x);
-    const latOffset = (idx - (total - 1) * 0.5) * 0.46;
-    const depthOffset = 2.35 + (idx % 3) * 0.42;
-
-    let sx = slot.seatPos.x + dirToCam.x * depthOffset + rightVec.x * latOffset;
-    let sz = slot.seatPos.z + dirToCam.z * depthOffset + rightVec.z * latOffset;
-
-    // In first-person walk mode, spawn right behind/beside the active camera (~2.2m) if camera is close
-    if (currentCamMode === 'walk') {
-      const camDist = Math.hypot(camPos.x - tCenter.x, camPos.z - tCenter.z);
-      if (camDist < 6.5) {
-        const fwd = new THREE.Vector3(-Math.sin(walkYaw), 0, -Math.cos(walkYaw));
-        const rgt = new THREE.Vector3(Math.cos(walkYaw), 0, -Math.sin(walkYaw));
-        const sideSign = idx % 2 === 0 ? 1 : -1;
-        sx = camPos.x - fwd.x * (1.8 + (idx % 2) * 0.45) + rgt.x * sideSign * (0.85 + idx * 0.18);
-        sz = camPos.z - fwd.z * (1.8 + (idx % 2) * 0.45) + rgt.z * sideSign * (0.85 + idx * 0.18);
-      }
-    }
-
-    // Clamp cleanly within restaurant floor bounds
-    sx = Math.max(-1.65, Math.min(40.2, sx));
-    sz = Math.max(-16.85, Math.min(-0.6, sz));
-    return new THREE.Vector3(sx, 0, sz);
-  }
-
-  function playClip(npc, clipName, loopMode = THREE.LoopRepeat, fadeSec = 0.22, timeScale = 1.0, startOffset = 0.0) {
+  function playClip(npc, clipName, loopMode = THREE.LoopRepeat, fadeSec = 0.20, timeScale = 1.0, startOffset = 0.0) {
     const clip = clipMap.get(clipName);
     if (!clip) return null;
+    if (npc.currentClipName === clipName && loopMode === THREE.LoopRepeat && npc.currentAction) {
+      npc.currentAction.timeScale = timeScale;
+      return clip.duration;
+    }
     const nextAction = npc.mixer.clipAction(clip);
     nextAction.reset();
     nextAction.setLoop(loopMode, loopMode === THREE.LoopOnce ? 1 : Infinity);
@@ -2998,16 +4290,94 @@ const npcCrowdSystem = (() => {
       npc.currentAction.crossFadeTo(nextAction, fadeSec, false);
     }
     npc.currentAction = nextAction;
+    npc.currentClipName = clipName;
     return clip.duration;
   }
 
   function setChairPullOffset(slot, offsetMeters) {
     if (!slot || !slot.chairObj || !slot.restPos) return;
+    const clamped = Math.max(0, offsetMeters);
+    slot.currentPull = clamped;
     slot.chairObj.position.set(
-      slot.restPos.x + slot.outDir.x * offsetMeters,
+      slot.restPos.x + slot.outDir.x * clamped,
       slot.restPos.y,
-      slot.restPos.z + slot.outDir.z * offsetMeters
+      slot.restPos.z + slot.outDir.z * clamped
     );
+  }
+
+  function computeNpcChairPositions(slot, arch) {
+    const od = slot.outDir;
+    const tn = slot.tangent;
+    const maxPull = slot.maxSafePull || 0.36;
+    const pullDist =
+      arch === 'Kid3'
+        ? Math.min(maxPull, 0.24)
+        : arch === 'Kid45'
+        ? Math.min(maxPull, 0.30)
+        : maxPull;
+
+    const seatedPulledPos = new THREE.Vector3(
+      slot.seatPos.x + od.x * pullDist,
+      0,
+      slot.seatPos.z + od.z * pullDist
+    );
+
+    const minClearFromTable = arch === 'Kid3' || arch === 'Kid45' ? 0.19 : 0.24;
+    const seatPullSigned = od.x !== 0 ? seatedPulledPos.x * od.x : seatedPulledPos.z * od.z;
+    const tableEdgeSigned = slot.tableEdgeCoord * (od.x !== 0 ? od.x : od.z);
+    const standOutSigned = Math.max(tableEdgeSigned + minClearFromTable, seatPullSigned - 0.24);
+    const standInGapPos =
+      od.x !== 0
+        ? new THREE.Vector3(standOutSigned * od.x, 0, slot.chairCenter.z)
+        : new THREE.Vector3(slot.chairCenter.x, 0, standOutSigned * od.z);
+
+    // Side corner point beside the PULLED-OUT chair (100% clear of backrest & neighboring tucked chairs)
+    let sideCornerPos;
+    if (slot.isTightRear) {
+      sideCornerPos = slot.sideCornerPos.clone();
+    } else {
+      const latDist = slot.chairHalfWidth + 0.28;
+      const cornerOutOffset = pullDist + 0.14;
+      sideCornerPos = new THREE.Vector3(
+        slot.chairCenter.x + od.x * cornerOutOffset + tn.x * slot.entrySide * latDist,
+        0,
+        slot.chairCenter.z + od.z * cornerOutOffset + tn.z * slot.entrySide * latDist
+      );
+      if (interiorNav.isPointBlockedByStatic(sideCornerPos.x, sideCornerPos.z, 0.15)) {
+        // Flip slightly tighter if a wall is close to the chosen side corner
+        const tightLat = slot.chairHalfWidth + 0.18;
+        sideCornerPos.set(
+          slot.chairCenter.x + od.x * (pullDist + 0.08) + tn.x * slot.entrySide * tightLat,
+          0,
+          slot.chairCenter.z + od.z * (pullDist + 0.08) + tn.z * slot.entrySide * tightLat
+        );
+      }
+    }
+
+    // Pull-end standing position scales cleanly with this NPC's actual pullDist
+    const pullStartPos = slot.pullStartPos.clone();
+    let pullEndPos;
+    if (!slot.isTightRear && !slot.sidePullMode) {
+      pullEndPos = new THREE.Vector3(
+        pullStartPos.x + od.x * pullDist,
+        0,
+        pullStartPos.z + od.z * pullDist
+      );
+      if (interiorNav.isPointBlockedByStatic(pullEndPos.x, pullEndPos.z, 0.15)) {
+        pullEndPos = interiorNav.snapToWalkable(pullEndPos.x, pullEndPos.z, 1, 8);
+      }
+    } else {
+      pullEndPos = slot.pullEndPos.clone();
+    }
+
+    return {
+      pullDist,
+      seatedPulledPos,
+      standInGapPos,
+      sideCornerPos,
+      pullStartPos,
+      pullEndPos,
+    };
   }
 
   function spawnForTable(tableNum) {
@@ -3019,6 +4389,7 @@ const npcCrowdSystem = (() => {
     const slots = entry.seatSlots;
     const castDefs = pickGuestCast(slots);
     const groupAgents = [];
+    const usedSpawns = [];
 
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
@@ -3035,16 +4406,28 @@ const npcCrowdSystem = (() => {
         }
       });
 
-      const spawnPos = computeSpawnPosition(entry, slot, i, slots.length);
-      const standBehindPos = new THREE.Vector3(
-        slot.seatPos.x + slot.outDir.x * 0.32,
-        0,
-        slot.seatPos.z + slot.outDir.z * 0.32
+      const spawnPos = interiorNav.findSafeSpawnPoint(entry, i, slots.length, usedSpawns);
+      const chairGeom = slot.isSofa ? null : computeNpcChairPositions(slot, def.arch);
+
+      // Walk-in A* target: open aisle beside sofa gap, tight-row aisle end, or behind/beside chair backrest!
+      const walkGoal = slot.isSofa
+        ? slot.sofaAislePos
+        : slot.isTightRear
+        ? slot.tightRowAislePos
+        : chairGeom.pullStartPos;
+
+      const pathWaypoints = interiorNav.findPath(
+        spawnPos.x,
+        spawnPos.z,
+        walkGoal.x,
+        walkGoal.z,
+        { ignoreChairName: slot.chairName }
       );
 
       clonedRoot.position.copy(spawnPos);
-      const initDx = standBehindPos.x - spawnPos.x;
-      const initDz = standBehindPos.z - spawnPos.z;
+      const firstWp = pathWaypoints[0] || walkGoal;
+      const initDx = firstWp.x - spawnPos.x;
+      const initDz = firstWp.z - spawnPos.z;
       clonedRoot.rotation.set(0, Math.atan2(initDx, initDz), 0);
       npcGroup.add(clonedRoot);
 
@@ -3056,18 +4439,29 @@ const npcCrowdSystem = (() => {
         root: clonedRoot,
         mixer,
         currentAction: null,
+        currentClipName: null,
         slot,
-        standBehindPos,
+        chairGeom,
         state: 'WALK_IN',
         stateTimer: 0,
         stateDuration: 1.0,
-        walkSpeed: (def.isChild ? 1.48 : 1.62) + (i % 3) * 0.08,
+        waitTimer: 0,
+        walkSpeed: (def.isChild ? 1.32 : 1.48) + (i % 3) * 0.07,
         idleSwitchTimer: 4.5 + Math.random() * 4.0,
         idleVariant: i % 2 === 0 ? 'A' : 'B',
-        exitStagger: (i % 4) * 0.07,
-        waypoints: [],
+        exitStagger: 0.06 + (i % 4) * 0.09,
+        waypoints: pathWaypoints,
         waypointIdx: 0,
+        microSteps: [],
+        microIdx: 0,
+        startPos: spawnPos.clone(),
+        targetPos: walkGoal.clone(),
+        startPull: 0,
+        replanCooldown: 0,
+        stuckTimer: 0,
+        lastCheckPos: spawnPos.clone(),
         fadingMaterials: null,
+        exitLaneZ: -8.73 + ((i % 3) - 1) * 0.42,
       };
 
       playClip(
@@ -3075,7 +4469,7 @@ const npcCrowdSystem = (() => {
         `Walk_Cycle_${npc.arch}`,
         THREE.LoopRepeat,
         0.05,
-        1.08 + (i % 3) * 0.06,
+        1.05 + (i % 3) * 0.06,
         i * 0.22
       );
       groupAgents.push(npc);
@@ -3084,19 +4478,29 @@ const npcCrowdSystem = (() => {
     activeTableGroups.set(tableNum, groupAgents);
   }
 
-  function buildExitWaypoints(fromPos, idx) {
-    const pts = [];
-    const laneZ = -8.73 + ((idx % 3) - 1) * 0.38;
-    // If inside Block 5 (x > 28.0), pass through the Block 5 central entrance (x = 27.6, z = laneZ)
-    if (fromPos.x > 28.0 && Math.abs(fromPos.z - (-8.73)) > 1.35) {
-      pts.push(new THREE.Vector3(Math.min(31.2, fromPos.x), 0, laneZ));
-    } else if (Math.abs(fromPos.z - (-8.73)) > 0.85) {
-      // Step into Central Corridor (z = -8.73) with a slight forward slant
-      pts.push(new THREE.Vector3(Math.max(-1.2, fromPos.x - 0.65), 0, laneZ));
+  function startWalkOutPath(npc) {
+    const pos = npc.root.position;
+    // Release chair ownership if still held
+    if (npc.slot && npc.slot.ownerNpc === npc) {
+      npc.slot.ownerNpc = null;
     }
-    // Walk Forward (-X) along the Central Corridor through the front wall between Block 1 & 2 (x = -1.95m)
-    pts.push(new THREE.Vector3(-2.35, 0, laneZ));
-    return pts;
+    const exitGoalX = -2.35;
+    const exitGoalZ = npc.exitLaneZ !== undefined ? npc.exitLaneZ : -8.73;
+    const wps = interiorNav.findPath(pos.x, pos.z, exitGoalX, exitGoalZ, {
+      ignoreChairName: npc.slot ? npc.slot.chairName : null,
+    });
+    // Guarantee final fade-out walk point through the Forward corridor wall
+    const last = wps[wps.length - 1];
+    if (!last || last.x > -2.18) {
+      wps.push(new THREE.Vector3(exitGoalX, 0, exitGoalZ));
+    }
+    npc.waypoints = wps;
+    npc.waypointIdx = 0;
+    npc.stuckTimer = 0;
+    npc.lastCheckPos.copy(pos);
+    npc.state = 'WALK_OUT';
+    npc.stateTimer = 0;
+    playClip(npc, `Walk_Cycle_${npc.arch}`, THREE.LoopRepeat, 0.2, 1.12);
   }
 
   function dismissTable(tableNum) {
@@ -3106,18 +4510,41 @@ const npcCrowdSystem = (() => {
 
     groupAgents.forEach((npc, idx) => {
       npc.exitIdx = idx;
-      if (npc.state === 'WALK_IN') {
-        // Has not sat down yet: ensure chair is at restPos and immediately walk out to corridor
-        setChairPullOffset(npc.slot, 0);
-        npc.state = 'WALK_OUT';
+      npc.exitLaneZ = -8.73 + ((idx % 3) - 1) * 0.42;
+      const st = npc.state;
+
+      if (st === 'WALK_IN' || st === 'CHAIR_WAIT_TURN' || st === 'SOFA_WAIT_ENTER') {
+        // Has not moved the chair or entered the sofa yet: immediately walk out via A*!
+        if (npc.slot && npc.slot.ownerNpc === npc) {
+          npc.slot.ownerNpc = null;
+        }
+        startWalkOutPath(npc);
+      } else if (st === 'TIGHT_SLIP_IN') {
+        // Slip cleanly back out to aisle end, then A* walk out
+        npc.microSteps = [npc.slot.tightRowAislePos.clone()];
+        npc.microIdx = 0;
+        npc.state = 'TIGHT_SLIP_OUT';
         npc.stateTimer = 0;
-        npc.waypoints = buildExitWaypoints(npc.root.position, idx);
-        npc.waypointIdx = 0;
-        playClip(npc, `Walk_Cycle_${npc.arch}`, THREE.LoopRepeat, 0.2, 1.15);
+        playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.16, 1.05);
+      } else if (st === 'PULL_CHAIR_OUT') {
+        // Chair was partially/fully pulled: push it neatly back to restPos, then walk out!
+        npc.startPull = npc.slot.currentPull || 0;
+        npc.startPos.copy(npc.root.position);
+        npc.state = 'PUSH_CHAIR_IN';
+        npc.stateTimer = 0;
+        const dur = playClip(npc, `Chair_Push_${npc.arch}`, THREE.LoopOnce, 0.16, 1.05) || 1.12;
+        npc.stateDuration = dur / 1.05;
+      } else if (st === 'STEP_INTO_SEAT') {
+        // Already stepping into open gap while chair is pulled out: step back out to side, push chair in, walk out!
+        beginChairSideExit(npc);
+      } else if (st === 'SOFA_SLIDE_IN') {
+        // Reverse cleanly out the sofa side gap into the aisle!
+        beginSofaSlideOut(npc);
       } else {
-        // Seated or sitting: stand up, push/tidy chair, then walk out
+        // LOWER_TO_SEAT, SCOOT_CHAIR_IN, SOFA_TURN_SIT, or SEATED_IDLE -> full realistic exit choreography!
         npc.state = 'EXIT_DELAY';
         npc.stateTimer = 0;
+        npc.waitTimer = 0;
       }
       exitingNpcs.add(npc);
     });
@@ -3125,13 +4552,11 @@ const npcCrowdSystem = (() => {
 
   function syncWithSelectedTables(currentSelectedSet) {
     if (!npcsLoaded || !interiorGlbLoaded) return;
-    // Dismiss any table that is no longer in currentSelectedSet
     for (const activeNum of Array.from(activeTableGroups.keys())) {
       if (!currentSelectedSet.has(activeNum)) {
         dismissTable(activeNum);
       }
     }
-    // Spawn for any newly selected table
     for (const selNum of currentSelectedSet) {
       if (!activeTableGroups.has(selNum)) {
         spawnForTable(selNum);
@@ -3162,6 +4587,9 @@ const npcCrowdSystem = (() => {
   }
 
   function disposeNpc(npc) {
+    if (npc.slot && npc.slot.ownerNpc === npc) {
+      npc.slot.ownerNpc = null;
+    }
     npc.mixer.stopAllAction();
     if (npc.root.parent) {
       npc.root.parent.remove(npc.root);
@@ -3174,67 +4602,303 @@ const npcCrowdSystem = (() => {
     }
   }
 
+  function beginChairSideExit(npc) {
+    const cg = npc.chairGeom;
+    npc.microSteps = [cg.sideCornerPos.clone(), cg.pullEndPos.clone()];
+    npc.microIdx = 0;
+    npc.state = 'STEP_OUT_SIDE';
+    npc.stateTimer = 0;
+    playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.16, 1.12);
+  }
+
+  function beginSofaSlideOut(npc) {
+    const s = npc.slot;
+    npc.microSteps = [
+      s.sofaGapMidPos.clone(),
+      s.sofaGapOuterPos.clone(),
+      s.sofaAislePos.clone(),
+    ];
+    npc.microIdx = 0;
+    npc.state = 'SOFA_SLIDE_OUT';
+    npc.stateTimer = 0;
+    playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.16, 1.05);
+  }
+
+  // Helper: check if another NPC at the same table blocks shared sofa gap or tight-rear row
+  function isSofaGapBusyForEnter(npc) {
+    const s = npc.slot;
+    if (!s.sofaSharedGap || s.sofaEnterOrder === 0) return false;
+    const peers = activeTableGroups.get(npc.tableNum);
+    if (!peers) return false;
+    for (const p of peers) {
+      if (p === npc || !p.slot.isSofa) continue;
+      if (p.slot.sofaEnterOrder < s.sofaEnterOrder) {
+        // Wait until inner sofa mate has reached sofaStandPos (finished sliding through gap)
+        if (p.state === 'WALK_IN' || p.state === 'SOFA_WAIT_ENTER' || p.state === 'SOFA_SLIDE_IN') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isSofaGapBusyForExit(npc) {
+    const s = npc.slot;
+    if (!s.sofaSharedGap || s.sofaExitOrder === 0) return false;
+    for (const p of exitingNpcs) {
+      if (p === npc || p.tableNum !== npc.tableNum || !p.slot.isSofa) continue;
+      if (p.slot.sofaExitOrder < s.sofaExitOrder) {
+        if (p.state === 'EXIT_DELAY' || p.state === 'SOFA_WAIT_EXIT' || p.state === 'SOFA_STAND_UP' || p.state === 'SOFA_SLIDE_OUT') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isTightRowBusyForEnter(npc) {
+    const s = npc.slot;
+    if (!s.isTightRear || s.tightOrderEnter === 0) return false;
+    const peers = activeTableGroups.get(npc.tableNum);
+    if (!peers) return false;
+    for (const p of peers) {
+      if (p === npc || p.slot.isSofa || !p.slot.isTightRear) continue;
+      if (p.slot.outDir.dot(s.outDir) > 0.9 && p.slot.tightOrderEnter < s.tightOrderEnter) {
+        if (p.state !== 'SEATED_IDLE' && p.state !== 'SCOOT_CHAIR_IN') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isTightRowBusyForExit(npc) {
+    const s = npc.slot;
+    if (!s.isTightRear || s.tightOrderExit === 0) return false;
+    for (const p of exitingNpcs) {
+      if (p === npc || p.tableNum !== npc.tableNum || p.slot.isSofa || !p.slot.isTightRear) continue;
+      if (p.slot.outDir.dot(s.outDir) > 0.9 && p.slot.tightOrderExit < s.tightOrderExit) {
+        if (p.state !== 'WALK_OUT') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Gather all live NPCs once per frame for O(N^2) (N <= ~60) personal-space separation & right-hand passing
+  const frameAllNpcs = [];
+
+  function stepAlongWaypointsWithAvoidance(npc, dt, speed, goalPoint, isExiting) {
+    const pos = npc.root.position;
+    const wp = npc.waypoints[npc.waypointIdx];
+    if (!wp) return true; // arrived!
+
+    const dx = wp.x - pos.x;
+    const dz = wp.z - pos.z;
+    const dist = Math.hypot(dx, dz);
+    const arrivalRad = npc.waypointIdx === npc.waypoints.length - 1 ? 0.14 : 0.24;
+
+    if (dist <= arrivalRad) {
+      npc.waypointIdx++;
+      npc.stuckTimer = 0;
+      npc.lastCheckPos.copy(pos);
+      if (npc.waypointIdx >= npc.waypoints.length) {
+        return true;
+      }
+      return false;
+    }
+
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
+    // Right-hand perpendicular vector for courteous European aisle passing
+    const rightX = -dirZ;
+    const rightZ = dirX;
+
+    let steerX = dirX;
+    let steerZ = dirZ;
+    let speedMul = 1.0;
+
+    // 1. Live NPC-to-NPC personal space & head-on right-hand passing
+    const myRad = npc.isChild ? 0.22 : 0.28;
+    for (let i = 0; i < frameAllNpcs.length; i++) {
+      const other = frameAllNpcs[i];
+      if (other === npc) continue;
+      // Ignore seated NPCs (their chairs already protect their footprint)
+      if (other.state === 'SEATED_IDLE') continue;
+      const op = other.root.position;
+      const rx = pos.x - op.x;
+      const rz = pos.z - op.z;
+      const d2 = rx * rx + rz * rz;
+      const oRad = other.isChild ? 0.22 : 0.28;
+      const minSep = myRad + oRad + 0.08;
+      const senseDist = minSep * 1.65;
+      if (d2 >= senseDist * senseDist || d2 < 1e-6) continue;
+
+      const d = Math.sqrt(d2);
+      const nx = rx / d;
+      const nz = rz / d;
+
+      // Check if other NPC is in front of us
+      const aheadDot = (-rx * dirX + -rz * dirZ) / d;
+      if (aheadDot > 0.25) {
+        const urgency = (senseDist - d) / senseDist;
+        // Polite right-hand sidestep so oncoming NPCs never deadlock head-on
+        steerX += rightX * urgency * 1.15;
+        steerZ += rightZ * urgency * 1.15;
+        if (d < minSep * 1.15) {
+          speedMul = Math.min(speedMul, 0.58);
+        }
+      }
+      if (d < minSep) {
+        const push = ((minSep - d) / minSep) * 1.85;
+        steerX += nx * push;
+        steerZ += nz * push;
+      }
+    }
+
+    const sLen = Math.hypot(steerX, steerZ);
+    if (sLen > 1e-4) {
+      steerX /= sLen;
+      steerZ /= sLen;
+    }
+
+    const step = Math.min(dist, speed * speedMul * dt);
+    pos.x += steerX * step;
+    pos.z += steerZ * step;
+
+    // 2. Hard anti-penetration clamp against EVERY static obstacle & live chair!
+    //    Only exempt own chair when already very close (<0.42m) to our own final approach point
+    const nearOwnApproach =
+      !isExiting &&
+      goalPoint &&
+      Math.hypot(goalPoint.x - pos.x, goalPoint.z - pos.z) < 0.42;
+    const ownChair = nearOwnApproach && npc.slot ? npc.slot.chairName : null;
+    interiorNav.projectOutOfObstacles(pos, npc.isChild ? 0.14 : 0.17, ownChair);
+
+    // 3. Smooth visual facing rotation along movement direction
+    const targetYaw = Math.atan2(steerX, steerZ);
+    rotateYawToward(npc, targetYaw, dt, 10.5);
+
+    // 4. Anti-stuck replan watchdog (handles dynamic pulled chairs appearing right on our path!)
+    npc.replanCooldown = Math.max(0, npc.replanCooldown - dt);
+    npc.stuckTimer += dt;
+    if (npc.stuckTimer >= 0.70) {
+      const moved = Math.hypot(pos.x - npc.lastCheckPos.x, pos.z - npc.lastCheckPos.z);
+      npc.lastCheckPos.copy(pos);
+      npc.stuckTimer = 0;
+      if (moved < 0.08 && npc.replanCooldown <= 0 && goalPoint) {
+        if (Math.hypot(goalPoint.x - pos.x, goalPoint.z - pos.z) < 0.42) {
+          return true;
+        }
+        npc.waypoints = interiorNav.findPath(pos.x, pos.z, goalPoint.x, goalPoint.z, {
+          ignoreChairName: npc.slot ? npc.slot.chairName : null,
+        });
+        npc.waypointIdx = 0;
+        npc.replanCooldown = 1.0;
+      }
+    }
+
+    return false;
+  }
+
+  function stepAlongMicroSteps(npc, dt, speed, customYaw = null) {
+    const pos = npc.root.position;
+    const target = npc.microSteps[npc.microIdx];
+    if (!target) return true;
+    const dx = target.x - pos.x;
+    const dz = target.z - pos.z;
+    const dist = Math.hypot(dx, dz);
+    const step = speed * dt;
+    if (dist <= step + 0.015) {
+      pos.copy(target);
+      npc.microIdx++;
+      return npc.microIdx >= npc.microSteps.length;
+    }
+    pos.x += (dx / dist) * step;
+    pos.z += (dz / dist) * step;
+    const yaw = customYaw !== null ? customYaw : Math.atan2(dx, dz);
+    rotateYawToward(npc, yaw, dt, 11.0);
+    return false;
+  }
+
   function updateSingleNpc(npc, dt) {
     npc.mixer.update(dt);
+    const slot = npc.slot;
+    const cg = npc.chairGeom;
 
+    // =========================================================================
+    // 1. WALK_IN (A* obstacle-free walk to chair pull position or sofa aisle gap)
+    // =========================================================================
     if (npc.state === 'WALK_IN') {
-      const pos = npc.root.position;
-      const target = npc.standBehindPos;
-      const dx = target.x - pos.x;
-      const dz = target.z - pos.z;
-      const dist = Math.hypot(dx, dz);
-      const step = npc.walkSpeed * dt;
-
-      if (dist <= step + 0.03) {
-        // Arrived behind chair -> transition seamlessly into Sit_{arch}
-        // At Frame 1 of Sit_{arch}, Hips is at local dz = -0.32, which equals standBehindPos when root is at seatPos!
-        pos.copy(npc.slot.seatPos);
-        npc.root.rotation.set(0, npc.slot.faceYaw, 0);
-        npc.state = 'SITTING';
-        npc.stateTimer = 0;
-        const dur = playClip(npc, `Sit_${npc.arch}`, THREE.LoopOnce, 0.16, 1.0) || 2.25;
-        npc.stateDuration = dur;
-      } else {
-        pos.x += (dx / dist) * step;
-        pos.z += (dz / dist) * step;
-        const targetYaw = Math.atan2(dx, dz);
-        let diffYaw = targetYaw - npc.root.rotation.y;
-        while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
-        while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
-        npc.root.rotation.y += diffYaw * Math.min(1.0, dt * 10.0);
+      const walkGoal = slot.isSofa
+        ? slot.sofaAislePos
+        : slot.isTightRear
+        ? slot.tightRowAislePos
+        : cg.pullStartPos;
+      const arrived = stepAlongWaypointsWithAvoidance(npc, dt, npc.walkSpeed, walkGoal, false);
+      if (arrived) {
+        if (slot.isSofa) {
+          npc.state = 'SOFA_WAIT_ENTER';
+          npc.stateTimer = 0;
+          npc.waitTimer = 0;
+          playClip(npc, `Stand_Idle_${npc.arch}`, THREE.LoopRepeat, 0.2, 1.0);
+        } else {
+          npc.state = 'CHAIR_WAIT_TURN';
+          npc.stateTimer = 0;
+          npc.waitTimer = 0;
+          playClip(npc, `Stand_Idle_${npc.arch}`, THREE.LoopRepeat, 0.2, 1.0);
+        }
       }
-    } else if (npc.state === 'SITTING') {
+      return;
+    }
+
+    // =========================================================================
+    // 2A. SOFA ENTRY FLOW: SOFA_WAIT_ENTER -> SOFA_SLIDE_IN -> SOFA_TURN_SIT
+    // =========================================================================
+    if (npc.state === 'SOFA_WAIT_ENTER') {
+      npc.waitTimer += dt;
+      rotateYawToward(npc, slot.sofaGapSlipYaw, dt, 7.0);
+      if (!isSofaGapBusyForEnter(npc) || npc.waitTimer > 4.5) {
+        npc.microSteps = [
+          slot.sofaGapOuterPos.clone(),
+          slot.sofaGapMidPos.clone(),
+          slot.sofaStandPos.clone(),
+        ];
+        npc.microIdx = 0;
+        npc.state = 'SOFA_SLIDE_IN';
+        npc.stateTimer = 0;
+        playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.18, 1.05);
+      }
+      return;
+    }
+
+    if (npc.state === 'SOFA_SLIDE_IN') {
+      // Steps 0..1 (through side gap between tables): face tangent (slim chest-back depth clears narrow gap!)
+      // Step 2 (along sofa bench to seat spot): face table / back to sofa cushion (already aligned to sit!)
+      const slipYaw = npc.microIdx < 2 ? slot.sofaGapSlipYaw : slot.sofaBenchSlipYaw;
+      const done = stepAlongMicroSteps(npc, dt, 0.90, slipYaw);
+      if (done) {
+        npc.startPos.copy(npc.root.position);
+        npc.state = 'SOFA_TURN_SIT';
+        npc.stateTimer = 0;
+        const rate = npc.isChild ? 0.95 : 1.05;
+        const dur = playClip(npc, `Sit_Down_${npc.arch}`, THREE.LoopOnce, 0.18, rate) || 1.33;
+        npc.stateDuration = dur / rate;
+      }
+      return;
+    }
+
+    if (npc.state === 'SOFA_TURN_SIT') {
       npc.stateTimer += dt;
       const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
-
-      // Physical 3D chair pull-back (~22 cm) and push-in (~17 cm) choreography
-      if (npc.slot.chairObj) {
-        let pullM = 0.0;
-        if (!npc.isChild) {
-          if (u < 0.20) {
-            pullM = 0.0;
-          } else if (u < 0.42) {
-            // Pull chair backward 22 cm
-            const t = (u - 0.20) / 0.22;
-            pullM = 0.22 * (t * t * (3 - 2 * t));
-          } else if (u < 0.62) {
-            // Hold chair pulled back while stepping into gap
-            pullM = 0.22;
-          } else if (u < 0.92) {
-            // Scoot chair forward 17 cm (from +0.22m to +0.05m) as knees bend to sit
-            const t = (u - 0.62) / 0.30;
-            pullM = 0.22 - 0.17 * (t * t * (3 - 2 * t));
-          } else {
-            pullM = 0.05;
-          }
-        } else {
-          // Child climbing/hopping onto cushion: slight chair settle
-          pullM = u < 0.5 ? 0.04 * (u / 0.5) : 0.04 - 0.02 * ((u - 0.5) / 0.5);
-        }
-        setChairPullOffset(npc.slot, pullM);
-      }
-
+      rotateYawToward(npc, slot.faceYaw, dt, 10.5);
+      // Lower smoothly back onto sofa cushion without clipping tabletop
+      const t = smoothstep(Math.max(0, (u - 0.10) / 0.78));
+      npc.root.position.lerpVectors(npc.startPos, slot.seatPos, t);
       if (u >= 1.0) {
+        npc.root.position.copy(slot.seatPos);
+        npc.root.rotation.set(0, slot.faceYaw, 0);
         npc.state = 'SEATED_IDLE';
         npc.stateTimer = 0;
         playClip(
@@ -3246,7 +4910,159 @@ const npcCrowdSystem = (() => {
           Math.random() * 2.5
         );
       }
-    } else if (npc.state === 'SEATED_IDLE') {
+      return;
+    }
+
+    // =========================================================================
+    // 2B. CHAIR ENTRY FLOW:
+    //     CHAIR_WAIT_TURN -> [TIGHT_SLIP_IN] -> PULL_CHAIR_OUT (wait until 100% out!)
+    //     -> STEP_INTO_SEAT (around open side!) -> LOWER_TO_SEAT -> SCOOT_CHAIR_IN
+    // =========================================================================
+    if (npc.state === 'CHAIR_WAIT_TURN') {
+      npc.waitTimer += dt;
+      rotateYawToward(npc, slot.pullFaceYaw, dt, 8.0);
+      const chairOccupied = slot.ownerNpc && slot.ownerNpc !== npc;
+      const tightBlocked = isTightRowBusyForEnter(npc);
+      if ((!chairOccupied && !tightBlocked) || npc.waitTimer > 5.0) {
+        slot.ownerNpc = npc;
+        if (slot.isTightRear) {
+          npc.microSteps = [cg.pullStartPos.clone()];
+          npc.microIdx = 0;
+          npc.state = 'TIGHT_SLIP_IN';
+          npc.stateTimer = 0;
+          playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.16, 1.02);
+        } else {
+          npc.startPos.copy(npc.root.position);
+          npc.state = 'PULL_CHAIR_OUT';
+          npc.stateTimer = 0;
+          const dur = playClip(npc, `Chair_Pull_${npc.arch}`, THREE.LoopOnce, 0.16, 1.0) || 1.25;
+          npc.stateDuration = dur;
+        }
+      }
+      return;
+    }
+
+    if (npc.state === 'TIGHT_SLIP_IN') {
+      const done = stepAlongMicroSteps(npc, dt, 0.90, slot.faceYaw);
+      if (done) {
+        npc.startPos.copy(npc.root.position);
+        npc.state = 'PULL_CHAIR_OUT';
+        npc.stateTimer = 0;
+        const dur = playClip(npc, `Chair_Pull_${npc.arch}`, THREE.LoopOnce, 0.16, 1.0) || 1.25;
+        npc.stateDuration = dur;
+      }
+      return;
+    }
+
+    if (npc.state === 'PULL_CHAIR_OUT') {
+      npc.stateTimer += dt;
+      const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
+      rotateYawToward(npc, slot.pullFaceYaw, dt, 10.5);
+
+      // Phase 1 (u 0..0.24): reach hands onto backrest
+      // Phase 2 (u 0.24..0.78): pull chair ALL the way out while stepping smoothly back with it
+      // Phase 3 (u 0.78..1.00): chair is 100% FULLY OUT & STATIONARY; release hands before stepping in!
+      let pullFrac = 0;
+      if (u < 0.24) {
+        pullFrac = 0;
+      } else if (u < 0.78) {
+        pullFrac = smoothstep((u - 0.24) / 0.54);
+      } else {
+        pullFrac = 1.0;
+      }
+      setChairPullOffset(slot, cg.pullDist * pullFrac);
+      npc.root.position.lerpVectors(npc.startPos, cg.pullEndPos, pullFrac);
+
+      if (u >= 1.0) {
+        // Chair is guaranteed 100% pulled out BEFORE NPC begins walking around the open side!
+        setChairPullOffset(slot, cg.pullDist);
+        npc.microSteps = [cg.sideCornerPos.clone(), cg.standInGapPos.clone()];
+        npc.microIdx = 0;
+        npc.state = 'STEP_INTO_SEAT';
+        npc.stateTimer = 0;
+        playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.14, 1.12);
+      }
+      return;
+    }
+
+    if (npc.state === 'STEP_INTO_SEAT') {
+      // Chair stays stationary at cg.pullDist while NPC steps cleanly around the open side into the gap!
+      const isFinalLeg = npc.microIdx === npc.microSteps.length - 1;
+      const done = stepAlongMicroSteps(npc, dt, 1.02, isFinalLeg ? null : null);
+      if (done) {
+        npc.startPos.copy(npc.root.position);
+        npc.state = 'TURN_BEFORE_SIT';
+        npc.stateTimer = 0;
+      }
+      return;
+    }
+
+    if (npc.state === 'TURN_BEFORE_SIT') {
+      // Smoothly pivot to face table (back cleanly to pulled-out chair cushion) before lowering hips
+      npc.stateTimer += dt;
+      const remYaw = rotateYawToward(npc, slot.faceYaw, dt, 13.0);
+      if (remYaw < 0.14 || npc.stateTimer > 0.30) {
+        npc.root.rotation.set(0, slot.faceYaw, 0);
+        npc.startPos.copy(npc.root.position);
+        npc.state = 'LOWER_TO_SEAT';
+        npc.stateTimer = 0;
+        const rate = npc.isChild ? 0.96 : 1.08;
+        const dur = playClip(npc, `Sit_Down_${npc.arch}`, THREE.LoopOnce, 0.16, rate) || 1.33;
+        npc.stateDuration = dur / rate;
+      }
+      return;
+    }
+
+    if (npc.state === 'LOWER_TO_SEAT') {
+      npc.stateTimer += dt;
+      const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
+      rotateYawToward(npc, slot.faceYaw, dt, 10.0);
+      // Hips lower smoothly back from standInGapPos onto pulled-out chair cushion (knees clear of table!)
+      const t = smoothstep(Math.max(0, (u - 0.10) / 0.78));
+      npc.root.position.lerpVectors(npc.startPos, cg.seatedPulledPos, t);
+
+      if (u >= 1.0) {
+        npc.root.position.copy(cg.seatedPulledPos);
+        npc.startPos.copy(cg.seatedPulledPos);
+        npc.state = 'SCOOT_CHAIR_IN';
+        npc.stateTimer = 0;
+        const dur = playClip(npc, `Chair_Scoot_In_${npc.arch}`, THREE.LoopOnce, 0.14, 1.05) || 0.92;
+        npc.stateDuration = dur / 1.05;
+      }
+      return;
+    }
+
+    if (npc.state === 'SCOOT_CHAIR_IN') {
+      npc.stateTimer += dt;
+      const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
+      // Slide chair + seated NPC forward TOGETHER into comfortable dining position under tabletop!
+      const t = u < 0.12 ? 0 : u > 0.88 ? 1 : smoothstep((u - 0.12) / 0.76);
+      const curPull = cg.pullDist + (slot.seatedChairOffset - cg.pullDist) * t;
+      setChairPullOffset(slot, curPull);
+      npc.root.position.lerpVectors(npc.startPos, slot.seatedDiningPos, t);
+
+      if (u >= 1.0) {
+        setChairPullOffset(slot, slot.seatedChairOffset);
+        npc.root.position.copy(slot.seatedDiningPos);
+        npc.root.rotation.set(0, slot.faceYaw, 0);
+        npc.state = 'SEATED_IDLE';
+        npc.stateTimer = 0;
+        playClip(
+          npc,
+          `Idle_${npc.idleVariant}_${npc.arch}`,
+          THREE.LoopRepeat,
+          0.35,
+          0.9 + Math.random() * 0.22,
+          Math.random() * 2.5
+        );
+      }
+      return;
+    }
+
+    // =========================================================================
+    // 3. SEATED_IDLE (Natural dining conversation + playful kid leg swings)
+    // =========================================================================
+    if (npc.state === 'SEATED_IDLE') {
       npc.stateTimer += dt;
       if (npc.stateTimer >= npc.idleSwitchTimer) {
         npc.stateTimer = 0;
@@ -3260,94 +5076,210 @@ const npcCrowdSystem = (() => {
           0.9 + Math.random() * 0.22
         );
       }
-    } else if (npc.state === 'EXIT_DELAY') {
+      return;
+    }
+
+    // =========================================================================
+    // 4. REALISTIC EXIT CHOREOGRAPHY:
+    //    Chair: EXIT_DELAY -> SCOOT_CHAIR_OUT (legs clear table FIRST!)
+    //           -> STAND_UP_CLEAR (zero leg-table clipping!)
+    //           -> STEP_OUT_SIDE (NPC exits to side FIRST while chair stays out!)
+    //           -> PUSH_CHAIR_IN (push chair cleanly back under table!) -> WALK_OUT
+    //    Sofa:  EXIT_DELAY -> SOFA_WAIT_EXIT -> SOFA_STAND_UP -> SOFA_SLIDE_OUT -> WALK_OUT
+    // =========================================================================
+    if (npc.state === 'EXIT_DELAY') {
       npc.stateTimer += dt;
-      if (npc.stateTimer >= npc.exitStagger) {
-        npc.state = 'STANDING_UP';
+      npc.waitTimer += dt;
+      if (npc.stateTimer < npc.exitStagger) return;
+
+      if (slot.isSofa) {
+        if (isSofaGapBusyForExit(npc) && npc.waitTimer < 4.5) return;
+        npc.startPos.copy(npc.root.position);
+        npc.state = 'SOFA_STAND_UP';
         npc.stateTimer = 0;
-        const exitVar = (npc.exitIdx || 0) % 2 === 0 ? 'A' : 'B';
-        const dur = playClip(npc, `Exit_${exitVar}_${npc.arch}`, THREE.LoopOnce, 0.2, 1.08) || 1.85;
-        npc.stateDuration = dur / 1.08;
+        const rate = npc.isChild ? 0.96 : 1.08;
+        const dur = playClip(npc, `Stand_Up_${npc.arch}`, THREE.LoopOnce, 0.16, rate) || 1.25;
+        npc.stateDuration = dur / rate;
+      } else {
+        if (isTightRowBusyForExit(npc) && npc.waitTimer < 5.5) return;
+        npc.startPos.copy(npc.root.position);
+        npc.startPull = slot.currentPull || slot.seatedChairOffset;
+        npc.state = 'SCOOT_CHAIR_OUT';
+        npc.stateTimer = 0;
+        const dur = playClip(npc, `Chair_Scoot_Out_${npc.arch}`, THREE.LoopOnce, 0.16, 1.06) || 0.92;
+        npc.stateDuration = dur / 1.06;
       }
-    } else if (npc.state === 'STANDING_UP') {
+      return;
+    }
+
+    if (npc.state === 'SCOOT_CHAIR_OUT') {
       npc.stateTimer += dt;
       const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
-
-      // Push chair back slightly when rising, then push chair back to exact restPos (0.0m) to tidy it!
-      if (npc.slot.chairObj) {
-        let pullM = 0.0;
-        if (u < 0.35) {
-          const t = u / 0.35;
-          pullM = 0.05 + 0.16 * Math.sin(t * Math.PI * 0.5);
-        } else if (u < 0.62) {
-          pullM = 0.21;
-        } else if (u < 0.94) {
-          const t = (u - 0.62) / 0.32;
-          pullM = 0.21 * (1.0 - t * t * (3 - 2 * t));
-        } else {
-          pullM = 0.0;
-        }
-        setChairPullOffset(npc.slot, pullM);
-      }
+      // Push chair + seated NPC BACKWARD TOGETHER FIRST so legs & knees exit completely from under table!
+      const t = u < 0.10 ? 0 : u > 0.88 ? 1 : smoothstep((u - 0.10) / 0.78);
+      const curPull = npc.startPull + (cg.pullDist - npc.startPull) * t;
+      setChairPullOffset(slot, curPull);
+      npc.root.position.lerpVectors(npc.startPos, cg.seatedPulledPos, t);
 
       if (u >= 1.0) {
-        setChairPullOffset(npc.slot, 0.0);
-        // At end of Exit_{A/B}, Hips is at local dz = -0.32, which in world space is standBehindPos!
-        npc.root.position.copy(npc.standBehindPos);
-        npc.state = 'WALK_OUT';
+        setChairPullOffset(slot, cg.pullDist);
+        npc.root.position.copy(cg.seatedPulledPos);
+        npc.startPos.copy(cg.seatedPulledPos);
+        npc.state = 'STAND_UP_CLEAR';
         npc.stateTimer = 0;
-        npc.waypoints = buildExitWaypoints(npc.root.position, npc.exitIdx || 0);
-        npc.waypointIdx = 0;
-        playClip(npc, `Walk_Cycle_${npc.arch}`, THREE.LoopRepeat, 0.2, 1.16);
+        const rate = npc.isChild ? 0.96 : 1.08;
+        const dur = playClip(npc, `Stand_Up_${npc.arch}`, THREE.LoopOnce, 0.14, rate) || 1.25;
+        npc.stateDuration = dur / rate;
       }
-    } else if (npc.state === 'WALK_OUT') {
-      const pos = npc.root.position;
-      const wp = npc.waypoints[npc.waypointIdx];
-      if (!wp) {
-        disposeNpc(npc);
-        exitingNpcs.delete(npc);
-        return;
+      return;
+    }
+
+    if (npc.state === 'STAND_UP_CLEAR') {
+      npc.stateTimer += dt;
+      const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
+      // Chair STAYS PULLED OUT; hips rise straight up onto planted feet cleanly outside tabletop edge!
+      const t = smoothstep(Math.max(0, (u - 0.14) / 0.72));
+      npc.root.position.lerpVectors(npc.startPos, cg.standInGapPos, t);
+
+      if (u >= 1.0) {
+        npc.root.position.copy(cg.standInGapPos);
+        // Step OUT to the open side FIRST while chair remains pulled out!
+        beginChairSideExit(npc);
       }
+      return;
+    }
 
-      const dx = wp.x - pos.x;
-      const dz = wp.z - pos.z;
-      const dist = Math.hypot(dx, dz);
-      const step = npc.walkSpeed * 1.15 * dt;
+    if (npc.state === 'STEP_OUT_SIDE') {
+      // Chair remains pulled out until NPC finishes stepping out to the side & around backrest!
+      const done = stepAlongMicroSteps(npc, dt, 1.04, null);
+      if (done) {
+        npc.startPos.copy(npc.root.position);
+        npc.startPull = slot.currentPull || cg.pullDist;
+        npc.state = 'TURN_BEFORE_PUSH';
+        npc.stateTimer = 0;
+      }
+      return;
+    }
 
-      if (dist <= step + 0.05) {
-        pos.copy(wp);
-        npc.waypointIdx++;
-        if (npc.waypointIdx >= npc.waypoints.length) {
-          disposeNpc(npc);
-          exitingNpcs.delete(npc);
-          return;
-        }
+    if (npc.state === 'TURN_BEFORE_PUSH') {
+      npc.stateTimer += dt;
+      const remYaw = rotateYawToward(npc, slot.pullFaceYaw, dt, 13.0);
+      if (remYaw < 0.16 || npc.stateTimer > 0.28) {
+        npc.root.rotation.set(0, slot.pullFaceYaw, 0);
+        npc.startPos.copy(npc.root.position);
+        npc.startPull = slot.currentPull || cg.pullDist;
+        npc.state = 'PUSH_CHAIR_IN';
+        npc.stateTimer = 0;
+        const dur = playClip(npc, `Chair_Push_${npc.arch}`, THREE.LoopOnce, 0.16, 1.05) || 1.17;
+        npc.stateDuration = dur / 1.05;
+      }
+      return;
+    }
+
+    if (npc.state === 'PUSH_CHAIR_IN') {
+      npc.stateTimer += dt;
+      const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
+      rotateYawToward(npc, slot.pullFaceYaw, dt, 10.0);
+
+      // Phase 1 (0..0.24): hands place on pulled-out backrest
+      // Phase 2 (0.24..0.78): push chair cleanly back to exact restPos (0.0m) while stepping forward slightly
+      // Phase 3 (0.78..1.00): release hands cleanly
+      let pushFrac = 0;
+      if (u < 0.24) {
+        pushFrac = 0;
+      } else if (u < 0.78) {
+        pushFrac = smoothstep((u - 0.24) / 0.54);
       } else {
-        pos.x += (dx / dist) * step;
-        pos.z += (dz / dist) * step;
-        const targetYaw = Math.atan2(dx, dz);
-        let diffYaw = targetYaw - npc.root.rotation.y;
-        while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
-        while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
-        npc.root.rotation.y += diffYaw * Math.min(1.0, dt * 10.0);
+        pushFrac = 1.0;
       }
+      setChairPullOffset(slot, npc.startPull * (1.0 - pushFrac));
+      npc.root.position.lerpVectors(npc.startPos, cg.pullStartPos, pushFrac);
 
-      // Smooth fade-out as NPC approaches and walks through the Forward wall (x = -1.95m)
+      if (u >= 1.0) {
+        setChairPullOffset(slot, 0.0);
+        if (slot.ownerNpc === npc) slot.ownerNpc = null;
+        if (slot.isTightRear) {
+          npc.microSteps = [slot.tightRowAislePos.clone()];
+          npc.microIdx = 0;
+          npc.state = 'TIGHT_SLIP_OUT';
+          npc.stateTimer = 0;
+          playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.16, 1.05);
+        } else {
+          startWalkOutPath(npc);
+        }
+      }
+      return;
+    }
+
+    if (npc.state === 'TIGHT_SLIP_OUT') {
+      const done = stepAlongMicroSteps(npc, dt, 0.95, slot.faceYaw);
+      if (done) {
+        startWalkOutPath(npc);
+      }
+      return;
+    }
+
+    if (npc.state === 'SOFA_STAND_UP') {
+      npc.stateTimer += dt;
+      const u = Math.min(1.0, npc.stateTimer / Math.max(0.1, npc.stateDuration));
+      // Stand cleanly in banquette legroom lane while angling slightly toward exit gap (zero knee/table clip!)
+      const t = smoothstep(Math.max(0, (u - 0.12) / 0.76));
+      npc.root.position.lerpVectors(npc.startPos, slot.sofaStandPos, t);
+      if (u >= 1.0) {
+        npc.root.position.copy(slot.sofaStandPos);
+        beginSofaSlideOut(npc);
+      }
+      return;
+    }
+
+    if (npc.state === 'SOFA_SLIDE_OUT') {
+      // Step 0 (sliding along sofa front to gap): face table / back to sofa cushion
+      // Steps 1..2 (slipping out through side gap between tables): face tangent (slim profile!)
+      const slipYaw = npc.microIdx === 0 ? slot.sofaBenchSlipYaw : slot.sofaGapSlipYaw;
+      const done = stepAlongMicroSteps(npc, dt, 0.92, slipYaw);
+      if (done) {
+        startWalkOutPath(npc);
+      }
+      return;
+    }
+
+    // =========================================================================
+    // 5. WALK_OUT (A* obstacle-free exit along corridor, avoiding ALL 3D objects)
+    // =========================================================================
+    if (npc.state === 'WALK_OUT') {
+      const exitGoal = npc.waypoints[npc.waypoints.length - 1];
+      const arrived = stepAlongWaypointsWithAvoidance(npc, dt, npc.walkSpeed * 1.10, exitGoal, true);
+      const pos = npc.root.position;
+
+      // Smooth fade-out ONLY as NPC walks through the Forward entrance corridor (x < -0.35m)
       if (pos.x < -0.35) {
         ensureFadeMaterials(npc);
-        const alpha = Math.max(0.0, Math.min(1.0, (pos.x - (-2.18)) / 1.83));
+        const alpha = Math.max(0.0, Math.min(1.0, (pos.x - -2.18) / 1.83));
         for (const m of npc.fadingMaterials) {
           m.opacity = alpha;
         }
+      }
+
+      if (arrived || pos.x <= -2.20) {
+        disposeNpc(npc);
+        exitingNpcs.delete(npc);
       }
     }
   }
 
   function update(dt) {
     if (!npcsLoaded || currentStage !== 'interior') return;
+    frameAllNpcs.length = 0;
     for (const [, agents] of activeTableGroups) {
-      for (const npc of agents) {
-        updateSingleNpc(npc, dt);
+      for (let i = 0; i < agents.length; i++) frameAllNpcs.push(agents[i]);
+    }
+    for (const npc of exitingNpcs) {
+      frameAllNpcs.push(npc);
+    }
+
+    for (const [, agents] of activeTableGroups) {
+      for (let i = 0; i < agents.length; i++) {
+        updateSingleNpc(agents[i], dt);
       }
     }
     for (const npc of Array.from(exitingNpcs)) {
