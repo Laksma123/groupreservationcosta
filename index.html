@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Costa Smeralda — Group Dining Reservation System</title>
+  <link rel="stylesheet" href="./fonts.css?v=20261127c" />
+  <link rel="stylesheet" href="./styles.css?v=20261127d" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3px Official Costa Blue Top Accent Line -->
+  <div class="top-accent-line" aria-hidden="true"></div>
+
+  <!-- FIXED TOP MASTHEAD (Official Costa Visual System) -->
+  <header class="masthead">
+    <button type="button" id="btn-brand-home" class="masthead-left" title="Return to Ship View" aria-label="Return to Ship View">
+      <img src="./logo.png" alt="Costa Cruises" class="brand-logo" width="32" height="38" />
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <span class="brand-title">COSTA SMERALDA</span>
+          <span class="title-dot" aria-hidden="true">.</span>
+        </div>
+        <span class="brand-sub" id="stage-subtitle">GROUP DINING RESERVATION SYSTEM</span>
+      </div>
+    </button>
+
+    <!-- CENTER/RIGHT CONTEXTUAL BAR -->
+    <div class="masthead-center">
+      <!-- Stage 1 Toolbar: 4-Layer Ship Cutaway Selector -->
+      <div id="ship-toolbar" class="outline-pill-group" role="group" aria-label="Deck cutaway layers" hidden>
+        <button type="button" class="outline-pill-btn active" data-cutaway-layer="full" aria-pressed="true">
+          Full Ship
+        </button>
+        <button type="button" class="outline-pill-btn" data-cutaway-layer="deck7" aria-pressed="false">
+          Deck 7 · Rugantino
+        </button>
+        <button type="button" class="outline-pill-btn pill-featured" data-cutaway-layer="deck6" aria-pressed="false">
+          Deck 6 · Arlecchino
+        </button>
+        <button type="button" class="outline-pill-btn" data-cutaway-layer="deck5" aria-pressed="false">
+          Deck 5 · Colombina
+        </button>
+      </div>
+
+      <!-- Stage 2 Toolbar: Interior Camera Modes & Table Labels -->
+      <div id="interior-toolbar" class="interior-toolbar" hidden>
+        <div class="outline-pill-group" role="group" aria-label="Camera view mode">
+          <button type="button" class="outline-pill-btn mode-btn active" data-cam-mode="bird" aria-pressed="true">
+            <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Bird's-Eye</span>
+          </button>
+          <button type="button" class="outline-pill-btn mode-btn" data-cam-mode="top2d" aria-pressed="false">
+            <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+            <span>2D Plan</span>
+          </button>
+          <button type="button" class="outline-pill-btn mode-btn" data-cam-mode="walk" aria-pressed="false">
+            <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="2"/><path d="m10 22 1-5-3-3 1-5 5 2 2 3"/><path d="m14 22-1-5"/></svg>
+            <span>Walk</span>
+          </button>
+        </div>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <label class="compact-switch" for="toggle-table-numbers" title="Show or hide table numbers on marble tabletops">
+          <input id="toggle-table-numbers" type="checkbox" switch checked />
+          <span>Table IDs</span>
+        </label>
+
+        <button type="button" id="btn-flip-orientation" class="icon-btn" title="Rotate view 180 degrees" aria-label="Rotate view 180 degrees">
+          <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span>180°</span>
+        </button>
+
+        <button type="button" id="btn-reset-view" class="icon-btn" title="Reset camera position" aria-label="Reset camera position">
+          <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Reset</span>
+        </button>
+      </div>
+
+      <!-- Active Session Role & Context Pill + Switch Access Button -->
+      <div id="active-session-bar" class="active-session-bar" hidden>
+        <span class="toolbar-sep" aria-hidden="true"></span>
+        <div class="session-token-pill" id="session-role-pill">
+          <span class="stp-role-tag" id="active-role-tag">AGENCY</span>
+          <span class="stp-welcome" id="active-welcome-badge">Welcome, Group</span>
+        </div>
+        <button type="button" id="btn-change-code" class="icon-btn" title="Switch role or enter another access code" aria-label="Switch role or enter another access code">
+          <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Switch Access</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 3D WEBGL & CSS2D VIEWPORT -->
+  <div id="canvas-stage" aria-label="Interactive 3D view of Costa Smeralda and Ristorante Arlecchino">
+    <canvas id="webgl-canvas"></canvas>
+    <div id="css2d-layer"></div>
+  </div>
+
+  <!-- STAGE 0: UNIFIED ACCESS GATE (Agency Group Token OR Ship DRS / Genova Staff Password) -->
+  <section id="gate-access-ui" class="gate-panel-wrap view-panel is-active" aria-labelledby="gate-heading">
+    <div class="costa-card gate-access-card">
+      <div class="gate-badge-row">
+        <span class="card-eyebrow">B2B GROUP DRS PORTAL</span>
+        <span class="gate-lock-tag">
+          <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Role-Based Access</span>
+        </span>
+      </div>
+
+      <div class="card-headline-row">
+        <span class="yellow-bar" aria-hidden="true"></span>
+        <div>
+          <h1 class="gate-title" id="gate-heading" tabindex="-1">Group Dining Portal<span class="title-dot">.</span></h1>
+          <p class="card-sub">
+            Enter a <strong>Group Access Code</strong> (Agency) or a <strong>Staff Code</strong> (Genova Shoreside / Shipboard DRS) to coordinate <strong>Ristorante Arlecchino (Deck 6)</strong>.
+          </p>
+        </div>
+      </div>
+
+      <form id="gate-access-form" class="gate-form" action="#" method="POST" novalidate>
+        <div class="gate-field">
+          <div class="gate-label-row">
+            <label for="gate-code-input" class="gate-label">GROUP CODE OR STAFF PASSWORD</label>
+            <button type="button" id="btn-paste-code" class="btn-inline-action" title="Paste access code from clipboard">
+              Paste
+            </button>
+          </div>
+          <span id="gate-code-hint" class="gate-hint">
+            Issued by Shipboard DRS (<code>S2-...</code>) or internal staff credentials
+          </span>
+          <input
+            type="text"
+            id="gate-code-input"
+            name="access_code"
+            class="gate-input"
+            required
+            minlength="6"
+            maxlength="56"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            enterkeyhint="go"
+            placeholder="S2-XXXXX-XXXXX or STAFF CODE"
+            aria-describedby="gate-code-hint"
+            aria-errormessage="gate-code-error"
+          />
+          <div id="gate-code-error" class="gate-error-msg" role="alert" aria-live="polite" hidden></div>
+        </div>
+
+        <!-- Live Decoded Role / Token Preview -->
+        <div id="gate-token-preview" class="gate-token-preview" hidden>
+          <div class="gtp-greeting" id="gtp-greeting-text">Welcome, Milano Corporate!</div>
+          <div class="gtp-top">
+            <span class="gtp-status" id="gtp-status-badge">Verified Token</span>
+            <span class="gtp-expiry" id="gtp-expiry-text">Active · Late Seating</span>
+          </div>
+          <div class="gtp-metrics">
+            <div class="gtp-metric-box">
+              <span class="gtp-m-val" id="gtp-target-pax">44 Pax</span>
+              <span class="gtp-m-lbl" id="gtp-lbl-1">Group Size</span>
+            </div>
+            <div class="gtp-metric-box">
+              <span class="gtp-m-val" id="gtp-avail-tables">8 Tables</span>
+              <span class="gtp-m-lbl" id="gtp-lbl-2">DRS Proposal</span>
+            </div>
+            <div class="gtp-metric-box">
+              <span class="gtp-m-val" id="gtp-locked-tables">Proposed</span>
+              <span class="gtp-m-lbl" id="gtp-lbl-3">Status</span>
+            </div>
+          </div>
+        </div>
+
+        <button type="submit" id="btn-unlock-portal" class="btn-costa-primary">
+          <span id="btn-unlock-label">Unlock Portal Access</span>
+          <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </button>
+      </form>
+
+      <!-- Quick Role & Demo Access Presets -->
+      <div class="gate-demo-box">
+        <div class="gate-demo-header">
+          <span>STAFF WORKSPACES (INTERNAL)</span>
+        </div>
+        <div class="gate-staff-chips" role="group" aria-label="Internal staff roles">
+          <button type="button" class="demo-code-chip is-staff-chip" data-demo-code="GENOVADRS">
+            <code>GENOVADRS</code>
+            <span>Genova Shoreside Hub</span>
+          </button>
+          <button type="button" class="demo-code-chip is-staff-chip" data-demo-code="DRSCOSMA">
+            <code>DRSCOSMA</code>
+            <span>Shipboard DRS Team</span>
+          </button>
+        </div>
+
+        <div class="gate-demo-header" style="margin-top:4px;">
+          <span>AGENCY GROUP CODES (DEMO)</span>
+        </div>
+        <div class="gate-demo-chips" role="group" aria-label="Sample agency group codes">
+          <button type="button" class="demo-code-chip" data-demo-code="A98XKJ90">
+            <code>A98XKJ90</code>
+            <span>44P · Proposed</span>
+          </button>
+          <button type="button" class="demo-code-chip" data-demo-code="ALPINE86">
+            <code>ALPINE86</code>
+            <span>86P · Re-Layout</span>
+          </button>
+          <button type="button" class="demo-code-chip" data-demo-code="DIAMOND28">
+            <code>DIAMOND28</code>
+            <span>28P · Approved</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STAGE 1: COMPACT VENUE INSPECTOR CARD (Bottom-Left) -->
+  <section id="hero-ship-ui" class="ship-card-wrap view-panel" aria-labelledby="ship-card-title">
+    <div class="costa-card ship-inspector-card">
+      <div class="card-eyebrow" id="ship-card-eyebrow">DECK 6 · ROMA (MID-SHIP)</div>
+      <div class="card-headline-row">
+        <span class="yellow-bar" aria-hidden="true"></span>
+        <div>
+          <h2 class="card-title" id="ship-card-title" tabindex="-1">Ristorante Arlecchino<span class="title-dot">.</span></h2>
+          <p class="card-sub" id="ship-card-desc">Inspect Costa Smeralda deck cutaways or enter Deck 6 to review your 3D seating assignment.</p>
+        </div>
+      </div>
+
+      <div class="ship-allocation-strip" id="ship-token-summary">
+        <span class="sas-item" id="sts-avail-Info">44 Pax Group · 8 Assigned Tables · DRS Proposed</span>
+      </div>
+
+      <button type="button" id="btn-enter-deck6" class="btn-costa-primary">
+        <span id="btn-enter-deck6-label">Open Ristorante Arlecchino</span>
+        <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <!-- STAGE 2: INTERIOR RESTAURANT UI (Role-Aware Collapsible Right Drawer) -->
+  <section id="interior-ui" class="interior-overlay view-panel" aria-labelledby="interior-sidebar-heading">
+    <!-- Compact Walk Mode Bar -->
+    <div id="walk-hud" class="walk-bar costa-card" hidden>
+      <div class="dpad-inline" role="group" aria-label="Walk movement controls">
+        <button type="button" class="btn-neutral-xs" data-walk-dir="forward" title="Move Forward (W)">W ▲</button>
+        <button type="button" class="btn-neutral-xs" data-walk-dir="left" title="Strafe Left (A)">A ◀</button>
+        <button type="button" class="btn-neutral-xs" data-walk-dir="backward" title="Move Back (S)">S ▼</button>
+        <button type="button" class="btn-neutral-xs" data-walk-dir="right" title="Strafe Right (D)">D ▶</button>
+      </div>
+      <span class="toolbar-sep" aria-hidden="true"></span>
+      <div class="teleport-inline" role="group" aria-label="Quick viewpoint locations">
+        <button type="button" class="btn-chip active" data-walk-spot="crossroads">Crossroads · Clover</button>
+        <button type="button" class="btn-chip" data-walk-spot="corridor_b12">B1–B2 Corridor</button>
+        <button type="button" class="btn-chip" data-walk-spot="corridor_b34">B3–B4 Corridor</button>
+        <button type="button" class="btn-chip" data-walk-spot="b1_center">Block 1</button>
+        <button type="button" class="btn-chip" data-walk-spot="b2_center">Block 2</button>
+        <button type="button" class="btn-chip" data-walk-spot="b3_center">Block 3</button>
+        <button type="button" class="btn-chip" data-walk-spot="b4_center">Block 4</button>
+        <button type="button" class="btn-chip" data-walk-spot="b5_center">Block 5 · Green</button>
+      </div>
+    </div>
+
+    <!-- Compact Single-Line Hover Pill (Bottom-Left) -->
+    <div id="hover-glass-card" class="hover-status-pill costa-card" hidden aria-live="polite">
+      <span class="hsp-num" id="hgc-number">303</span>
+      <div class="hsp-body">
+        <strong id="hgc-title">Table 303 · 6 Seats</strong>
+        <span id="hgc-desc">Block 1 Port · Ocean Window</span>
+      </div>
+      <span class="hsp-badge" id="hgc-status">Assigned</span>
+    </div>
+
+    <!-- Drawer Toggle Button -->
+    <button type="button" id="btn-toggle-drawer" class="drawer-toggle-btn costa-card" title="Toggle dashboard panel" aria-label="Toggle dashboard panel" aria-expanded="true">
+      <svg class="v-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+      <span id="drawer-toggle-label">Hide Panel</span>
+    </button>
+
+    <!-- RIGHT ROLE-AWARE DASHBOARD DRAWER -->
+    <aside id="drs-drawer" class="drs-sidebar costa-card" aria-label="Group dining workspace">
+      <div class="sidebar-header">
+        <div>
+          <span class="card-eyebrow" id="sidebar-eyebrow">DRS PROPOSAL</span>
+          <h3 class="sidebar-title" id="interior-sidebar-heading" tabindex="-1">Group Seating<span class="title-dot">.</span></h3>
+        </div>
+        <span class="status-pill" id="pax-status-pill">44 / 44 Pax</span>
+      </div>
+
+      <!-- Staff Workspace Switcher (Visible ONLY for Ship DRS & Genova!) -->
+      <div id="staff-tab-bar" class="staff-tab-bar" role="tablist" aria-label="Staff views" hidden>
+        <button type="button" class="staff-tab-btn active" data-staff-tab="queue" role="tab" aria-selected="true" id="tab-btn-queue">
+          Queue (<span id="queue-count-badge">3</span>)
+        </button>
+        <button type="button" class="staff-tab-btn" data-staff-tab="workspace" role="tab" aria-selected="false" id="tab-btn-workspace">
+          3D Assignment
+        </button>
+      </div>
+
+      <!-- STAFF TAB 1: LIVE REQUESTS QUEUE (Ship DRS & Genova) -->
+      <div id="staff-queue-view" class="staff-queue-view" hidden>
+        <div class="queue-list-scroll" id="staff-queue-list" role="list"></div>
+        <div class="sidebar-footer">
+          <div class="footer-secondary-row" id="genova-queue-actions">
+            <button type="button" id="btn-open-new-request" class="btn-costa-primary" hidden>
+              <span>+ New Group Request to Ship DRS</span>
+            </button>
+          </div>
+          <button type="button" id="btn-reset-demo-store" class="btn-neutral-sm" title="Restore initial 3 sample group requests for fresh demo">
+            Reset Demo Queue
+          </button>
+        </div>
+      </div>
+
+      <!-- ACTIVE GROUP WORKSPACE (All 3 Roles: Agency Read-Only Proposal | DRS Full 77-Table Editor | Genova Inspection & SAPI) -->
+      <div id="group-workspace-view" class="group-workspace-view">
+        <!-- Context Banner (Group Meta, Seating, Re-Layout Request or Approved State) -->
+        <div id="workspace-context-banner" class="workspace-context-banner" hidden></div>
+
+        <!-- Compact Pax Meter + Live Table Capacity Mix -->
+        <div class="pax-meter">
+          <div class="pax-meter-top">
+            <span class="pm-label" id="pm-label-text">Assigned Seats</span>
+            <span class="pm-numbers">
+              <strong id="selected-pax-count">0</strong> / <span id="target-pax-count">44</span> Pax
+              <span class="pm-tables">(<span id="selected-table-count">0 Tables</span>)</span>
+            </span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="44" aria-valuenow="0" id="pax-progressbar">
+            <div class="progress-fill" id="pax-progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="table-mix-strip" id="table-mix-strip">
+            <span class="tms-lbl">Table Mix:</span>
+            <span class="tms-val" id="table-mix-value">--</span>
+          </div>
+        </div>
+
+        <!-- Block Filter Tabs (Fixed 1 Clean Row of 6!) -->
+        <div id="block-filter-bar" class="block-filter-bar" role="group" aria-label="Filter tables by block">
+          <button type="button" class="block-filter-btn active" data-block-filter="all">All</button>
+          <button type="button" class="block-filter-btn" data-block-filter="B1">B1</button>
+          <button type="button" class="block-filter-btn" data-block-filter="B2">B2</button>
+          <button type="button" class="block-filter-btn" data-block-filter="B3">B3</button>
+          <button type="button" class="block-filter-btn" data-block-filter="B4">B4</button>
+          <button type="button" class="block-filter-btn" data-block-filter="B5">B5</button>
+        </div>
+
+        <!-- Scrollable Table / Manifest List -->
+        <div class="table-list-scroll" id="sidebar-table-list" role="list"></div>
+
+        <!-- ROLE-SPECIFIC FIXED FOOTER -->
+        <!-- 1. AGENCY FOOTER: Approve Assignment OR Request Re-Layout (Zero Free-Swap!) -->
+        <div id="footer-agency" class="sidebar-footer" hidden>
+          <button type="button" id="btn-agency-relayout" class="btn-neutral-sm btn-full">
+            <span>Request Capacity Re-Layout</span>
+          </button>
+          <button type="button" id="btn-agency-approve" class="btn-costa-primary">
+            <span>Approve Assignment</span>
+          </button>
+        </div>
+
+        <!-- 2. SHIPBOARD DRS FOOTER: Full 77-Table Editor Controls -->
+        <div id="footer-drs" class="sidebar-footer" hidden>
+          <div class="footer-drs-tools">
+            <button type="button" id="btn-auto-recommend" class="btn-neutral-sm" title="Auto-select adjacent tables to meet target pax">
+              Auto-Fit
+            </button>
+            <button type="button" id="btn-clear-selection" class="btn-neutral-sm">
+              Clear
+            </button>
+            <button type="button" id="btn-drs-preview-agency" class="btn-neutral-sm" title="Preview exactly what the Agency sees">
+              Agency View
+            </button>
+          </div>
+          <button type="button" id="btn-drs-sapi-export" class="btn-neutral-sm btn-full" hidden>
+            <span>Inspect / Export SAPI TtgTab CSV</span>
+          </button>
+          <button type="button" id="btn-drs-publish" class="btn-costa-primary">
+            <span>Save &amp; Issue Group Code</span>
+          </button>
+        </div>
+
+        <!-- 3. GENOVA SHORESIDE FOOTER: Read-Only Coordination & SAPI TtgTab Export -->
+        <div id="footer-genova" class="sidebar-footer" hidden>
+          <div class="footer-secondary-row">
+            <button type="button" id="btn-genova-copy-code" class="btn-neutral-sm">
+              Copy Group Code
+            </button>
+            <button type="button" id="btn-genova-new-req-inline" class="btn-neutral-sm">
+              + New Request
+            </button>
+          </div>
+          <button type="button" id="btn-genova-sapi-export" class="btn-costa-primary">
+            <span>View SAPI TtgTab &amp; Export CSV</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <!-- Loading Overlay -->
+  <div id="loading-overlay" class="loading-overlay">
+    <div class="loader-box costa-card">
+      <div class="spinner"></div>
+      <h3 id="loader-title">Loading Costa Smeralda 3D</h3>
+      <p id="loader-sub">Optimizing 3D geometry batches for 60 FPS presentation</p>
+    </div>
+  </div>
+
+  <!-- MODAL 1: AGENCY DUAL-PATH APPROVAL (Free-Assign OR SAPI TtgTab Booking/Cabin Assignment) -->
+  <dialog id="approve-dialog" closedby="any" aria-labelledby="approve-dialog-title" class="booking-dialog booking-dialog-lg costa-card">
+    <form method="dialog" class="dialog-form" id="approve-dialog-form">
+      <div class="dialog-top">
+        <span class="card-eyebrow">STEP 7 · AGENCY APPROVAL</span>
+        <button type="submit" value="cancel" class="dialog-close-x" aria-label="Close dialog">✕</button>
+      </div>
+      <h1 id="approve-dialog-title" class="dialog-title">Confirm Group Seating<span class="title-dot">.</span></h1>
+      <p class="dialog-lead" id="approve-dialog-lead">
+        Choose whether Shipboard DRS may free-assign your cabins across these tables, or map specific Booking / Cabin numbers per table for SAPI <code>TtgTab</code>.
+      </p>
+
+      <div class="mode-choice-grid" role="radiogroup" aria-label="Approval method">
+        <label class="mode-choice-card is-checked" id="choice-free-card">
+          <input type="radio" name="approval_mode" value="free_assign" checked />
+          <div>
+            <strong>Approve Tables Only (Free-Assign)</strong>
+            <small>Shipboard DRS automatically matches your group cabins (e.g. 2P+2P on 4P tables).</small>
+          </div>
+        </label>
+        <label class="mode-choice-card" id="choice-ttgtab-card">
+          <input type="radio" name="approval_mode" value="ttgtab" />
+          <div>
+            <strong>Assign Bookings / Cabins (SAPI TtgTab)</strong>
+            <small>Map specific sub-groups or Booking No. to each assigned table with seat validation.</small>
+          </div>
+        </label>
+      </div>
+
+      <!-- Optional TtgTab Per-Table Sub-Group Editor -->
+      <div id="ttgtab-editor-wrap" class="ttgtab-editor-wrap" hidden>
+        <div class="ttgtab-editor-head">
+          <span>Table</span>
+          <span>Booking No. / Sub-Group</span>
+          <span>Cabins</span>
+          <span>Pax</span>
+        </div>
+        <div id="ttgtab-rows-container" class="ttgtab-rows-container"></div>
+        <div id="ttgtab-val-error" class="gate-error-msg" hidden></div>
+      </div>
+
+      <!-- Confirmation Receipt Box (shown right after clicking submit) -->
+      <div id="approve-receipt-box" class="summary-sheet" hidden></div>
+
+      <div class="dialog-actions" id="approve-dialog-actions">
+        <button type="submit" value="cancel" class="btn-neutral-sm">Cancel</button>
+        <button type="button" id="btn-submit-approval" class="btn-costa-primary btn-dialog-done" autofocus>
+          Confirm in DRS Portal
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 2: AGENCY REQUEST CAPACITY RE-LAYOUT (Structured Stepper, Zero Free-Swap!) -->
+  <dialog id="relayout-dialog" closedby="any" aria-labelledby="relayout-dialog-title" class="booking-dialog costa-card">
+    <form method="dialog" class="dialog-form" id="relayout-dialog-form">
+      <div class="dialog-top">
+        <span class="card-eyebrow">STEP 4–5 · RE-LAYOUT REQUEST</span>
+        <button type="submit" value="cancel" class="dialog-close-x" aria-label="Close dialog">✕</button>
+      </div>
+      <h1 id="relayout-dialog-title" class="dialog-title">Request Capacity Re-Layout<span class="title-dot">.</span></h1>
+      <p class="dialog-lead">
+        Specify the table sizes your sub-groups need. Shipboard DRS will locate the best adjacent cluster and issue an updated proposal.
+      </p>
+
+      <div class="relayout-stepper-grid" id="relayout-stepper-grid">
+        <div class="rl-step-row" data-cap="2">
+          <span class="rl-cap-lbl">2-Pax Tables</span>
+          <div class="rl-step-ctrl">
+            <button type="button" class="btn-neutral-xs rl-dec" data-cap="2">−</button>
+            <span class="rl-val" id="rl-cnt-2">0</span>
+            <button type="button" class="btn-neutral-xs rl-inc" data-cap="2">+</button>
+          </div>
+          <span class="rl-sub" id="rl-sub-2">0 seats</span>
+        </div>
+        <div class="rl-step-row" data-cap="4">
+          <span class="rl-cap-lbl">4-Pax Tables</span>
+          <div class="rl-step-ctrl">
+            <button type="button" class="btn-neutral-xs rl-dec" data-cap="4">−</button>
+            <span class="rl-val" id="rl-cnt-4">0</span>
+            <button type="button" class="btn-neutral-xs rl-inc" data-cap="4">+</button>
+          </div>
+          <span class="rl-sub" id="rl-sub-4">0 seats</span>
+        </div>
+        <div class="rl-step-row" data-cap="6">
+          <span class="rl-cap-lbl">6-Pax Tables</span>
+          <div class="rl-step-ctrl">
+            <button type="button" class="btn-neutral-xs rl-dec" data-cap="6">−</button>
+            <span class="rl-val" id="rl-cnt-6">0</span>
+            <button type="button" class="btn-neutral-xs rl-inc" data-cap="6">+</button>
+          </div>
+          <span class="rl-sub" id="rl-sub-6">0 seats</span>
+        </div>
+        <div class="rl-step-row" data-cap="8">
+          <span class="rl-cap-lbl">8-Pax Tables</span>
+          <div class="rl-step-ctrl">
+            <button type="button" class="btn-neutral-xs rl-dec" data-cap="8">−</button>
+            <span class="rl-val" id="rl-cnt-8">0</span>
+            <button type="button" class="btn-neutral-xs rl-inc" data-cap="8">+</button>
+          </div>
+          <span class="rl-sub" id="rl-sub-8">0 seats</span>
+        </div>
+        <div class="rl-step-row" data-cap="10">
+          <span class="rl-cap-lbl">10-Pax Tables</span>
+          <div class="rl-step-ctrl">
+            <button type="button" class="btn-neutral-xs rl-dec" data-cap="10">−</button>
+            <span class="rl-val" id="rl-cnt-10">0</span>
+            <button type="button" class="btn-neutral-xs rl-inc" data-cap="10">+</button>
+          </div>
+          <span class="rl-sub" id="rl-sub-10">0 seats</span>
+        </div>
+      </div>
+
+      <div class="rl-total-bar">
+        <span>Requested Total:</span>
+        <strong id="rl-total-pax-label">0 / 44 Pax</strong>
+      </div>
+
+      <div class="gate-field">
+        <label for="relayout-notes-input" class="gate-label">NOTES FOR GENOVA &amp; SHIPBOARD DRS</label>
+        <textarea id="relayout-notes-input" class="modal-textarea" rows="2" placeholder="e.g. Sub-groups of 8 colleagues prefer sitting together in Block 3 or Block 5 Green Zone..."></textarea>
+      </div>
+
+      <div id="relayout-receipt-box" class="summary-sheet" hidden></div>
+
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn-neutral-sm">Cancel</button>
+        <button type="button" id="btn-submit-relayout" class="btn-costa-primary btn-dialog-done" autofocus>
+          Submit Re-Layout Request
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 3: SHIP DRS PUBLISH / SAPI TTGTAB MANIFEST & CSV EXPORT -->
+  <dialog id="booking-dialog" closedby="any" aria-labelledby="dialog-booking-title" class="booking-dialog booking-dialog-lg costa-card">
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-top">
+        <span class="card-eyebrow" id="dialog-eyebrow">DRS PORTAL MANIFEST</span>
+        <button type="submit" value="close" class="dialog-close-x" aria-label="Close dialog">✕</button>
+      </div>
+      <h1 id="dialog-booking-title" class="dialog-title">Assignment Published<span class="title-dot">.</span></h1>
+      <p class="dialog-lead" id="dialog-lead-text">
+        Updated directly inside the DRS Portal. Confirm briefly via Outlook chat—no map screenshots or Excel attachments needed.
+      </p>
+      <div class="summary-sheet" id="dialog-summary-content"></div>
+      <div class="dialog-actions">
+        <button type="button" id="btn-export-sapi-csv" class="btn-neutral-sm" hidden>Download SAPI TtgTab CSV</button>
+        <button type="button" id="btn-copy-manifest" class="btn-neutral-sm">Copy Summary</button>
+        <button type="submit" value="done" class="btn-costa-primary btn-dialog-done" autofocus>Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 4: GENOVA SHORESIDE — CREATE NEW GROUP REQUEST -->
+  <dialog id="new-request-dialog" closedby="any" aria-labelledby="new-req-title" class="booking-dialog costa-card">
+    <form method="dialog" class="dialog-form" id="new-request-form">
+      <div class="dialog-top">
+        <span class="card-eyebrow">GENOVA SHORESIDE · STEP 2</span>
+        <button type="submit" value="cancel" class="dialog-close-x" aria-label="Close dialog">✕</button>
+      </div>
+      <h1 id="new-req-title" class="dialog-title">Dispatch Group Request<span class="title-dot">.</span></h1>
+      <p class="dialog-lead">
+        Create a dining assignment request for Costa Smeralda · Ristorante Arlecchino (Room <code>T</code>). Shipboard DRS will receive it immediately in their queue.
+      </p>
+
+      <div class="modal-form-grid">
+        <div class="gate-field">
+          <label for="nr-group-name" class="gate-label">GROUP NAME / AGENCY REF</label>
+          <input type="text" id="nr-group-name" class="modal-input" maxlength="28" required placeholder="e.g. ROMA PHARMA 2026" autofocus />
+        </div>
+        <div class="modal-row2">
+          <div class="gate-field">
+            <label for="nr-pax" class="gate-label">GROUP PAX</label>
+            <input type="number" id="nr-pax" class="modal-input" min="4" max="336" value="56" required />
+          </div>
+          <div class="gate-field">
+            <label for="nr-seating" class="gate-label">SEATING</label>
+            <select id="nr-seating" class="modal-input">
+              <option value="M">Main (M)</option>
+              <option value="L" selected>Late (L)</option>
+            </select>
+          </div>
+        </div>
+        <div class="gate-field">
+          <label for="nr-dates" class="gate-label">CRUISE DATES</label>
+          <input type="text" id="nr-dates" class="modal-input" value="25/10/2026 – 01/11/2026" />
+        </div>
+        <div class="gate-field">
+          <label for="nr-notes" class="gate-label">PREFERENCES / SPECIAL REQUESTS</label>
+          <textarea id="nr-notes" class="modal-textarea" rows="2" placeholder="e.g. Prefer Block 5 Green Zone or Ocean Window, 2 guests with mobility assistance (HC)..."></textarea>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn-neutral-sm">Cancel</button>
+        <button type="button" id="btn-create-group-request" class="btn-costa-primary btn-dialog-done">
+          Send to Ship DRS Queue
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./app.js?v=20261127d"></script>
+</body>
+</html>

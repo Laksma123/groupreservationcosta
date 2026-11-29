@@ -1,0 +1,2065 @@
+/* ============================================================================
+   COSTA SMERALDA — GROUP DINING RESERVATION SYSTEM (DRS 3D PORTAL)
+   Strictly adheres to Official Costa Interface Guidelines (/costaassets):
+   - Primary Brand Blue:  #0071A3 (bar accent, focus rings, active outline states)
+   - Primary Action Gold: #F9B000 (ONE primary action per screen, dark ink #0A2A38)
+   - Typography:          Poppins (UI & Headings) + Monospace (Codes, Table IDs)
+   - Costa Yellow Dot:    '.' in #F9B000 (20% larger than headline text)
+   - Surfaces:            Crisp White (#FFFFFF) with hairlines (#CBD5E1, #E2E8F0)
+   ============================================================================ */
+
+:root {
+  /* Institutional Palette (/costaassets/InterfaceGuidelines.md & Color Palettes) */
+  --brand:          #0071A3;
+  --brand-hover:    #005982;
+  --brand-dim:      #EBF5FA;
+  --brand-border:   #6DAAC9;
+
+  --sel:            #F9B000;
+  --sel-hover:      #EC9700;
+  --sel-dim:        #FFF8E8;
+
+  --ink:            #0A2A38;
+  --muted:          #5F7079;
+  --faint:          #94A6AE;
+
+  /* Surfaces & Hairlines */
+  --surface:        #FFFFFF;
+  --surface-inner:  #F8FAFC;
+  --surface-hover:  #F1F5F9;
+  --border-card:    #CBD5E1;
+  --border-inner:   #E2E8F0;
+
+  /* Status Triples (background / border / ink) */
+  --good-bg:        #F1F9F5;
+  --good-border:    #C9E5D6;
+  --good-ink:       #1F7A54;
+
+  --warn-bg:        #FFF8E8;
+  --warn-border:    #F7DFA6;
+  --warn-ink:       #6B4E00;
+
+  --bad-bg:         #FCF2F0;
+  --bad-border:     #EFCFC8;
+  --bad-ink:        #B3402E;
+
+  /* Typography */
+  --font-sans:      'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono:      'SF Mono', 'Consolas', 'Courier New', monospace;
+
+  /* Single Radius Token */
+  --radius:         10px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #07192B;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+/* Vector SVG Icon Base (Zero Emoji Rule) */
+.v-icon {
+  width: 15px;
+  height: 15px;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+/* 3px Official Costa Blue Top Accent Line */
+.top-accent-line {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background-color: var(--brand);
+  z-index: 40;
+}
+
+/* ============================================================================
+   1. FIXED TOP MASTHEAD (54px height, crisp white surface)
+   ============================================================================ */
+.masthead {
+  position: fixed;
+  top: 3px;
+  left: 0;
+  right: 0;
+  height: 54px;
+  background-color: var(--surface);
+  border-bottom: 1px solid var(--border-card);
+  box-shadow: 0 2px 10px rgba(10, 42, 56, 0.08);
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  z-index: 30;
+}
+
+.masthead-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 4px 8px;
+  margin-left: -8px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.masthead-left:hover {
+  background-color: var(--surface-hover);
+  border-color: var(--border-inner);
+}
+
+.masthead-left:hover .brand-title {
+  color: var(--brand);
+}
+
+.brand-logo {
+  width: 30px;
+  height: 36px;
+  object-fit: contain;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.brand-title-row {
+  display: flex;
+  align-items: baseline;
+}
+
+.brand-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.25px;
+  line-height: 1.15;
+}
+
+/* Official Costa Yellow Dot Rule (20% larger than text point) */
+.title-dot {
+  color: var(--sel);
+  font-size: 1.2em;
+  font-weight: 800;
+  line-height: 0;
+  margin-left: 1px;
+}
+
+.brand-sub {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.55px;
+  text-transform: uppercase;
+}
+
+.masthead-center {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Segmented Outline Pill Group (Costa Desktop Pattern) */
+.outline-pill-group {
+  display: inline-flex;
+  align-items: center;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.outline-pill-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.outline-pill-btn:hover {
+  color: var(--ink);
+  background-color: var(--surface-hover);
+}
+
+.outline-pill-btn.active {
+  background-color: var(--surface);
+  color: var(--brand);
+  border-color: var(--border-card);
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(10, 42, 56, 0.06);
+}
+
+.outline-pill-btn:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* Interior Toolbar inside Masthead */
+.interior-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.interior-toolbar[hidden] {
+  display: none !important;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 22px;
+  background-color: var(--border-inner);
+}
+
+.compact-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface-inner);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+input[type="checkbox"][switch] {
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.icon-btn {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.icon-btn:hover {
+  background-color: var(--surface-hover);
+  border-color: var(--border-card);
+}
+
+/* Stage 0 Masthead Locked Status & Active Session Token Bar */
+.gate-masthead-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+}
+
+.gms-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--sel);
+  box-shadow: 0 0 0 3px var(--sel-dim);
+}
+
+.gms-text {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.45px;
+  color: var(--muted);
+}
+
+.active-session-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+}
+
+.session-token-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--brand-border);
+  background-color: var(--brand-dim);
+  display: inline-flex;
+  align-items: center;
+}
+
+.stp-welcome {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   2. 3D VIEWPORT & STAGE CONTAINERS (content-visibility optimization)
+   ============================================================================ */
+#canvas-stage {
+  position: fixed;
+  top: 57px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+}
+
+#webgl-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  outline: none;
+  touch-action: none;
+}
+
+#css2d-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Fast view switching via content-visibility: hidden (per modern-web-guidance) */
+.view-panel {
+  display: none;
+}
+
+.view-panel.is-active {
+  display: block;
+}
+
+@supports (content-visibility: hidden) {
+  .view-panel {
+    display: block;
+    content-visibility: hidden;
+    pointer-events: none;
+  }
+  .view-panel.is-active {
+    content-visibility: visible;
+  }
+}
+
+/* Base Floating Costa Card (Solid White Surface, Clean Hairline, Floating Shadow) */
+.costa-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(10, 42, 56, 0.18);
+  color: var(--ink);
+}
+
+/* ============================================================================
+   3. BUTTONS (Strictly ONE Yellow #F9B000 Primary Button per Screen, Dark Ink!)
+   ============================================================================ */
+.btn-costa-primary {
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid #D99900;
+  background-color: var(--sel);
+  color: var(--ink); /* Dark #0A2A38 on #F9B000 gives 8:1 contrast ratio! */
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background-color 0.14s ease;
+}
+
+.btn-costa-primary:hover:not(:disabled) {
+  background-color: var(--sel-hover);
+}
+
+.btn-costa-primary:disabled {
+  background-color: var(--surface-hover);
+  border-color: var(--border-inner);
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.btn-neutral-sm {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-card);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background-color 0.12s ease;
+}
+
+.btn-neutral-sm:hover {
+  background-color: var(--surface-hover);
+}
+
+.btn-neutral-xs {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-card);
+  background-color: var(--surface-inner);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-neutral-xs:hover {
+  background-color: var(--surface-hover);
+}
+
+/* ============================================================================
+   4. STAGE 1: COMPACT SHIP INSPECTOR CARD (Bottom-Left, 340px max)
+   ============================================================================ */
+.ship-card-wrap {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  z-index: 15;
+  width: 345px;
+  pointer-events: auto;
+}
+
+.ship-inspector-card {
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.card-eyebrow {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: var(--brand);
+  text-transform: uppercase;
+}
+
+/* Costa Yellow Vertical Line Rule (/costaassets/text guidelines 2.png) */
+.card-headline-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.yellow-bar {
+  width: 4px;
+  border-radius: 2px;
+  background-color: var(--sel);
+  flex-shrink: 0;
+}
+
+.card-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.card-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.ship-layer-mini-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-inner);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background-color: var(--surface);
+  border: none;
+  border-bottom: 1px solid var(--border-inner);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.layer-row:last-child {
+  border-bottom: none;
+}
+
+.layer-row:hover {
+  background-color: var(--surface-hover);
+}
+
+.layer-row.active {
+  background-color: var(--brand-dim);
+}
+
+.lr-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--brand);
+  width: 48px;
+  flex-shrink: 0;
+}
+
+.lr-name {
+  flex: 1;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lr-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.lr-tag-ready {
+  background-color: var(--good-bg);
+  border: 1px solid var(--good-border);
+  color: var(--good-ink);
+}
+
+.lr-tag-muted {
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  color: var(--muted);
+}
+
+/* ============================================================================
+   5. STAGE 2: INTERIOR OVERLAY, WALK BAR, HOVER PILL & COLLAPSIBLE RIGHT DRAWER
+   ============================================================================ */
+.interior-overlay {
+  position: fixed;
+  top: 57px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+/* Walk Mode Compact Bottom Bar */
+.walk-bar {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  flex-wrap: wrap;
+}
+
+.walk-bar[hidden] {
+  display: none !important;
+}
+
+.dpad-inline,
+.teleport-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-chip:hover {
+  color: var(--ink);
+  background-color: var(--surface-hover);
+}
+
+.btn-chip.active {
+  background-color: var(--brand-dim);
+  border-color: var(--brand-border);
+  color: var(--brand);
+  font-weight: 700;
+}
+
+/* Compact Single-Line Hover Pill (Bottom-Left) */
+.hover-status-pill {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hover-status-pill[hidden] {
+  display: none !important;
+}
+
+.hsp-num {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--surface);
+  background-color: var(--ink);
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.hsp-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.hsp-body strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.hsp-body span {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.hsp-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 5px;
+  margin-left: 4px;
+}
+
+/* Collapsible Right Drawer Toggle Button */
+.drawer-toggle-btn {
+  position: absolute;
+  top: 14px;
+  right: 322px;
+  height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: right 0.2s ease;
+}
+
+.drawer-toggle-btn.is-collapsed {
+  right: 16px;
+}
+
+/* Right Allocation Sidebar (Fixed Header, Scrollable Body, Fixed Footer) */
+.drs-sidebar {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  bottom: 16px;
+  width: 298px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.drs-sidebar.is-collapsed {
+  transform: translateX(320px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sidebar-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Status Triples Pill */
+.status-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  color: var(--muted);
+}
+
+.status-pill.is-warn {
+  background-color: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
+}
+
+.status-pill.is-good {
+  background-color: var(--good-bg);
+  border-color: var(--good-border);
+  color: var(--good-ink);
+}
+
+/* Compact Pax Meter */
+.pax-meter {
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  border-radius: 8px;
+  padding: 8px 10px;
+  flex-shrink: 0;
+}
+
+.pax-meter-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.pm-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pm-numbers {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.pm-tables {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.progress-track {
+  width: 100%;
+  height: 6px;
+  background-color: var(--border-inner);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background-color: var(--brand);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+/* Block Filter Tabs — Clean Single Row for All + B1..B5 (Zero Wrap!) */
+.block-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 3px;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  padding: 3px;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
+.block-filter-btn {
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.block-filter-btn:hover {
+  color: var(--ink);
+}
+
+.block-filter-btn.active {
+  background-color: var(--surface);
+  border-color: var(--border-card);
+  color: var(--brand);
+  font-weight: 700;
+}
+
+/* Scrollable Table List (overscroll-behavior: contain per Costa Guidelines Section 4) */
+.table-list-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.table-row-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface);
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 42px;
+}
+
+.table-row-item.is-hidden-by-filter {
+  display: none !important;
+}
+
+.table-row-item:hover {
+  background-color: var(--surface-hover);
+  border-color: var(--border-card);
+}
+
+.table-row-item.is-selected {
+  background-color: var(--good-bg);
+  border-color: var(--good-border);
+}
+
+.table-row-item.is-locked {
+  background-color: var(--bad-bg);
+  border-color: var(--bad-border);
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.tri-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tri-num {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  width: 34px;
+  height: 26px;
+  border-radius: 5px;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.table-row-item.is-selected .tri-num {
+  background-color: var(--good-ink);
+  border-color: var(--good-ink);
+  color: #FFFFFF;
+}
+
+.table-row-item.is-locked .tri-num {
+  background-color: var(--bad-bg);
+  border-color: var(--bad-border);
+  color: var(--bad-ink);
+}
+
+.tri-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tri-meta strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tri-meta small {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tri-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--surface-inner);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.table-row-item.is-selected .tri-badge {
+  background-color: #FFFFFF;
+  color: var(--good-ink);
+  border: 1px solid var(--good-border);
+}
+
+.table-row-item.is-locked .tri-badge {
+  background-color: #FFFFFF;
+  color: var(--bad-ink);
+  border: 1px solid var(--bad-border);
+}
+
+/* Fixed Sidebar Footer */
+.sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-inner);
+  flex-shrink: 0;
+}
+
+.footer-secondary-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
+/* ============================================================================
+   6. 3D CSS2D MARKERS (Zero backdrop-filter blur for 60 FPS GPU performance!)
+   ============================================================================ */
+.table-num-marker {
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  will-change: transform;
+}
+
+.table-num-marker.is-hidden {
+  display: none !important;
+}
+
+.tnm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background-color: #0A2A38;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.tnm-number {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #FFFFFF;
+  line-height: 1.1;
+}
+
+.tnm-pax {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--sel);
+}
+
+.table-num-marker.is-hovered .tnm-pill {
+  background-color: var(--brand);
+  border-color: #FFFFFF;
+  transform: scale(1.1);
+}
+
+.table-num-marker.is-selected .tnm-pill {
+  background-color: var(--good-ink);
+  border-color: #FFFFFF;
+}
+
+.table-num-marker.is-selected .tnm-pax {
+  color: #D1FAE5;
+}
+
+.table-num-marker.is-locked .tnm-pill {
+  background-color: #5C1F18;
+  border-color: #FCA5A5;
+  opacity: 0.72;
+}
+
+/* Compact 3D Ship Markers (Clean Costa Pills, Zero Clutter) */
+.ship-hotspot-marker {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 5px 11px;
+  border-radius: 6px;
+  background-color: var(--sel);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 11px;
+  border: 1.5px solid #FFFFFF;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+}
+
+.ship-hotspot-marker.is-hidden,
+.ship-deck-label.is-hidden {
+  display: none !important;
+}
+
+.ship-deck-label {
+  pointer-events: none;
+  padding: 4px 9px;
+  border-radius: 5px;
+  background-color: #0A2A38;
+  color: #FFFFFF;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   7. LOADING OVERLAY & CONFIRMATION MODAL
+   ============================================================================ */
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background-color: rgba(10, 42, 56, 0.75);
+  display: grid;
+  place-items: center;
+  transition: opacity 0.25s ease;
+}
+
+.loading-overlay.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loader-box {
+  padding: 24px 28px;
+  text-align: center;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid var(--border-inner);
+  border-top-color: var(--brand);
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Modern Web Guidance: prevent page scroll chaining inside/over native modal dialogs */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(10, 42, 56, 0.55);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.booking-dialog {
+  margin: auto;
+  width: min(470px, 92vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 20px;
+}
+
+.booking-dialog-lg {
+  width: min(590px, 94vw);
+}
+
+.dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dialog-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.dialog-close-x {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface-inner);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.dialog-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.dialog-lead {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.summary-sheet {
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.summary-mono {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-dialog-done {
+  width: auto;
+  min-width: 110px;
+}
+
+/* ============================================================================
+   8. STAGE 0: INITIAL ACCESS GATE PANEL (Left Side + 3D Ship on Right)
+   ============================================================================ */
+.gate-panel-wrap {
+  position: fixed;
+  left: 24px;
+  top: 57px;
+  bottom: 0;
+  z-index: 20;
+  width: min(392px, calc(100vw - 36px));
+  display: none;
+  align-items: center;
+  pointer-events: none;
+}
+
+.gate-panel-wrap.is-active {
+  display: flex;
+}
+
+@supports (content-visibility: hidden) {
+  .gate-panel-wrap {
+    display: flex;
+    content-visibility: hidden;
+  }
+  .gate-panel-wrap.is-active {
+    content-visibility: visible;
+  }
+}
+
+.gate-access-card {
+  width: 100%;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  pointer-events: auto;
+  box-shadow: 0 14px 36px rgba(5, 22, 36, 0.35);
+}
+
+.gate-badge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gate-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background-color: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.gate-lock-tag .v-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.gate-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.18;
+  outline: none;
+}
+
+.gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.gate-field {
+  display: flex;
+  flex-direction: column;
+}
+
+.gate-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+
+.gate-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--ink);
+}
+
+.btn-inline-action {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-card);
+  background-color: var(--surface-inner);
+  color: var(--brand);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-inline-action:hover {
+  background-color: var(--brand-dim);
+  border-color: var(--brand-border);
+}
+
+.gate-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+
+.gate-hint code {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.gate-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1.5px solid var(--border-card);
+  background-color: var(--surface-inner);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.gate-input::placeholder {
+  color: var(--faint);
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+
+/* Modern Web Guidance: validate-input-after-interaction (:user-invalid / :user-valid) */
+.gate-input:user-invalid,
+.gate-input.user-invalid-fallback,
+.gate-input.is-code-error {
+  border-color: var(--bad-ink);
+  background-color: var(--bad-bg);
+}
+
+.gate-input:user-valid,
+.gate-input.is-code-valid {
+  border-color: var(--good-ink);
+  background-color: #FFFFFF;
+}
+
+.gate-error-msg {
+  margin-top: 5px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background-color: var(--bad-bg);
+  border: 1px solid var(--bad-border);
+  color: var(--bad-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Live Decoded Token Preview Box */
+.gate-token-preview {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background-color: var(--good-bg);
+  border: 1px solid var(--good-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.gate-token-preview.is-expired {
+  background-color: var(--bad-bg);
+  border-color: var(--bad-border);
+}
+
+.gtp-greeting {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gtp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gtp-status {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: #FFFFFF;
+  border: 1px solid var(--good-border);
+  color: var(--good-ink);
+}
+
+.gate-token-preview.is-expired .gtp-status {
+  border-color: var(--bad-border);
+  color: var(--bad-ink);
+}
+
+.gtp-expiry {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--good-ink);
+}
+
+.gate-token-preview.is-expired .gtp-expiry {
+  color: var(--bad-ink);
+}
+
+.gtp-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.gtp-metric-box {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(10, 42, 56, 0.08);
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+}
+
+.gtp-m-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.gtp-m-lbl {
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+/* Quick Sample Codes Box */
+.gate-demo-box {
+  padding-top: 9px;
+  border-top: 1px solid var(--border-inner);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gate-demo-header {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+
+.gate-demo-chips {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.demo-code-chip {
+  padding: 6px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface-inner);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  text-align: left;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.demo-code-chip:hover {
+  background-color: var(--brand-dim);
+  border-color: var(--brand-border);
+}
+
+.demo-code-chip code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.demo-code-chip span {
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+.gate-orbit-note {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  color: var(--muted);
+  font-size: 10.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Stage 1 Allocation Strip (Clean Single-Line Summary) */
+.ship-allocation-strip {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sas-item {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* ============================================================================
+   9. 3-ROLE WORKFLOW STYLES (AGENCY · SHIPBOARD DRS · GENOVA SHORESIDE)
+   ============================================================================ */
+.stp-role-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.45px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--brand);
+  color: #FFFFFF;
+  margin-right: 7px;
+  flex-shrink: 0;
+}
+
+.session-token-pill.is-role-drs .stp-role-tag {
+  background-color: #0A2A38;
+  color: #F9B000;
+}
+
+.session-token-pill.is-role-genova .stp-role-tag {
+  background-color: #1F7A54;
+  color: #FFFFFF;
+}
+
+.gate-staff-chips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.is-staff-chip {
+  background-color: #FFFFFF;
+  border-color: var(--brand-border);
+}
+
+.is-staff-chip code {
+  color: var(--ink);
+}
+
+.staff-tab-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background-color: var(--surface-inner);
+  border: 1px solid var(--border-inner);
+  border-radius: 8px;
+  padding: 3px;
+  flex-shrink: 0;
+}
+
+.staff-tab-btn {
+  height: 29px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.staff-tab-btn.active {
+  background-color: var(--surface);
+  border-color: var(--border-card);
+  color: var(--brand);
+  box-shadow: 0 1px 2px rgba(10, 42, 56, 0.06);
+}
+
+.staff-queue-view,
+.group-workspace-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.queue-list-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 2px;
+}
+
+.queue-card {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-sans);
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.queue-card:hover {
+  border-color: var(--brand-border);
+  background-color: var(--surface-inner);
+}
+
+.queue-card.is-active {
+  border-color: var(--brand);
+  background-color: var(--brand-dim);
+}
+
+.qc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.qc-id {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.qc-status {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.qc-status.st-pending { background: var(--surface-hover); color: var(--ink); border: 1px solid var(--border-card); }
+.qc-status.st-proposed { background: var(--brand-dim); color: var(--brand); border: 1px solid var(--brand-border); }
+.qc-status.st-relayout { background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-border); }
+.qc-status.st-approved { background: var(--good-bg); color: var(--good-ink); border: 1px solid var(--good-border); }
+
+.qc-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.qc-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.qc-alert {
+  margin-top: 2px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background-color: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.workspace-context-banner {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--brand-border);
+  background-color: var(--brand-dim);
+  color: var(--ink);
+  font-size: 10.5px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.workspace-context-banner.is-warn {
+  background-color: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
+}
+
+.workspace-context-banner.is-good {
+  background-color: var(--good-bg);
+  border-color: var(--good-border);
+  color: var(--good-ink);
+}
+
+.table-mix-strip {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-card);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.tms-lbl {
+  font-weight: 700;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.tms-val {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--brand);
+  text-align: right;
+}
+
+.btn-full {
+  width: 100%;
+}
+
+.footer-drs-tools {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 5px;
+}
+
+/* Modal Choice Cards, Re-Layout Steppers & SAPI TtgTab Table */
+.mode-choice-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mode-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1.5px solid var(--border-inner);
+  background-color: var(--surface-inner);
+  cursor: pointer;
+}
+
+.mode-choice-card.is-checked {
+  border-color: var(--brand);
+  background-color: var(--brand-dim);
+}
+
+.mode-choice-card input {
+  margin-top: 2px;
+  accent-color: var(--brand);
+}
+
+.mode-choice-card strong {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.mode-choice-card small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.ttgtab-editor-wrap {
+  border: 1px solid var(--border-inner);
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: var(--surface-inner);
+}
+
+.ttgtab-editor-head,
+.ttgtab-row {
+  display: grid;
+  grid-template-columns: 64px 1.3fr 1fr 64px;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+}
+
+.ttgtab-editor-head {
+  background-color: var(--ink);
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.ttgtab-rows-container {
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ttgtab-row {
+  border-bottom: 1px solid var(--border-inner);
+  background-color: #FFFFFF;
+}
+
+.ttgtab-row:last-child {
+  border-bottom: none;
+}
+
+.ttgtab-tbl-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ttgtab-tbl-badge small {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.ttgtab-inp {
+  width: 100%;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-card);
+  background-color: var(--surface-inner);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ttgtab-inp.is-over {
+  border-color: var(--bad-ink);
+  background-color: var(--bad-bg);
+  color: var(--bad-ink);
+}
+
+.relayout-stepper-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-inner);
+  background-color: var(--surface-inner);
+}
+
+.rl-step-row {
+  display: grid;
+  grid-template-columns: 1fr auto 74px;
+  align-items: center;
+  gap: 10px;
+}
+
+.rl-cap-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.rl-step-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rl-val {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  min-width: 24px;
+  text-align: center;
+}
+
+.rl-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+}
+
+.rl-total-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 11px;
+  border-radius: 7px;
+  background-color: var(--brand-dim);
+  border: 1px solid var(--brand-border);
+  font-size: 12px;
+}
+
+.modal-input,
+.modal-textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-card);
+  background-color: var(--surface-inner);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.modal-textarea {
+  resize: vertical;
+  font-weight: 500;
+}
+
+.modal-form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.modal-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sapi-mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.sapi-mini-table th,
+.sapi-mini-table td {
+  padding: 5px 6px;
+  border: 1px solid var(--border-inner);
+  text-align: left;
+}
+
+.sapi-mini-table th {
+  background-color: var(--ink);
+  color: #FFFFFF;
+}
+
+.sapi-mini-table td {
+  background-color: #FFFFFF;
+}
+
+.outlook-chat-hint {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background-color: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .brand-sub {
+    display: none;
+  }
+  .gate-panel-wrap {
+    top: auto;
+    bottom: 14px;
+    left: 14px;
+    width: calc(100vw - 28px);
+    max-width: 380px;
+  }
+  .ship-card-wrap {
+    width: 300px;
+  }
+  .drs-sidebar {
+    width: 270px;
+  }
+  .drawer-toggle-btn {
+    right: 292px;
+  }
+}

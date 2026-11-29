@@ -1,0 +1,15 @@
+# Public Live Demo Bundle (Allowlist)
+# Only static runtime assets required to serve the browser prototype are tracked.
+*
+
+!.gitignore
+!.nojekyll
+!README.md
+!index.html
+!app.js
+!styles.css
+!fonts.css
+!logo.png
+!costa_smeralda_ship.glb
+!arlecchino_block1.glb
+!arlecchino_npcs_european.glb
