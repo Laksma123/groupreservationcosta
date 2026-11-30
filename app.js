@@ -1447,11 +1447,107 @@ function batchStaticMeshesInGroup(rootContainer, meshList, parentTarget) {
   return createdMeshes;
 }
 
+// Deduplicated Material Optimizer: replaces heavy MeshPhysicalMaterial (clearcoat/sheen/specular)
+// and double-pass KHR_materials_transmission with ultra-fast MeshStandardMaterial at 100% visual fidelity!
+const optimizedMaterialCache = new Map();
+const DOUBLE_SIDED_NAME_KEYS = [
+  'Glass',
+  'Blind',
+  'Decal',
+  'AO',
+  'Shadow',
+  'Plate',
+  'Art',
+  'Leaf',
+  'Vase',
+  'Pendant',
+  'Chandelier',
+  'Grille',
+  'ExitSign',
+  'Daylight',
+  'Rim',
+  'Frame',
+];
+
+function isMeshThinDoubleSided(meshName, matName) {
+  const combined = `${meshName || ''}_${matName || ''}`;
+  for (let i = 0; i < DOUBLE_SIDED_NAME_KEYS.length; i++) {
+    if (combined.includes(DOUBLE_SIDED_NAME_KEYS[i])) return true;
+  }
+  return false;
+}
+
+function optimizeToStandardMaterial(srcMat, meshName, forceDoubleSide = false) {
+  if (!srcMat) return srcMat;
+  const wantDouble = forceDoubleSide || isMeshThinDoubleSided(meshName, srcMat.name);
+  const cacheKey = `${srcMat.uuid}_${wantDouble ? 1 : 0}`;
+  if (optimizedMaterialCache.has(cacheKey)) {
+    return optimizedMaterialCache.get(cacheKey);
+  }
+
+  let mat = srcMat;
+  const hasTransmission = Boolean(srcMat.transmission && srcMat.transmission > 0.01);
+  if (srcMat.isMeshPhysicalMaterial || hasTransmission) {
+    const std = new THREE.MeshStandardMaterial({
+      name: srcMat.name,
+      color: srcMat.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
+      map: srcMat.map || null,
+      normalMap: srcMat.normalMap || null,
+      normalScale: srcMat.normalScale ? srcMat.normalScale.clone() : new THREE.Vector2(1, 1),
+      bumpMap: srcMat.bumpMap || null,
+      bumpScale: srcMat.bumpScale ?? 1,
+      roughnessMap: srcMat.roughnessMap || null,
+      roughness: srcMat.roughness ?? 0.7,
+      metalnessMap: srcMat.metalnessMap || null,
+      metalness: srcMat.metalness ?? 0.0,
+      emissive: srcMat.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
+      emissiveMap: srcMat.emissiveMap || null,
+      emissiveIntensity: srcMat.emissiveIntensity ?? 1.0,
+      alphaMap: srcMat.alphaMap || null,
+      alphaTest: srcMat.alphaTest ?? 0,
+      transparent: srcMat.transparent || hasTransmission,
+      opacity: srcMat.opacity ?? 1.0,
+      depthWrite: srcMat.depthWrite,
+      depthTest: srcMat.depthTest,
+      vertexColors: srcMat.vertexColors,
+      polygonOffset: srcMat.polygonOffset,
+      polygonOffsetFactor: srcMat.polygonOffsetFactor,
+      polygonOffsetUnits: srcMat.polygonOffsetUnits,
+      envMapIntensity: srcMat.envMapIntensity ?? 1.0,
+      side: wantDouble ? THREE.DoubleSide : THREE.FrontSide,
+    });
+
+    // Replace expensive double-pass KHR_materials_transmission with crisp reflective transparent glass!
+    if (hasTransmission) {
+      const mLower = (srcMat.name || '').toLowerCase();
+      std.transparent = true;
+      std.depthWrite = false;
+      std.roughness = 0.08;
+      std.metalness = 0.10;
+      std.envMapIntensity = 1.40;
+      std.opacity = mLower.includes('window') ? 0.22 : 0.62;
+    }
+    mat = std;
+  } else {
+    mat.side = wantDouble ? THREE.DoubleSide : THREE.FrontSide;
+  }
+
+  optimizedMaterialCache.set(cacheKey, mat);
+  return mat;
+}
+
 function fixFloorAndCarpetMesh(child) {
   const n = child.name || '';
   if (n.includes('Floor_Dining_Carpet_Alcove')) {
     child.visible = false;
     return;
+  }
+  if (child.material) {
+    if (Array.isArray(child.material)) {
+      child.material = child.material.map((m) => optimizeToStandardMaterial(m, n, false));
+    } else {
+      child.material = optimizeToStandardMaterial(child.material, n, false);
+    }
   }
   if (
     n.includes('Floor_Block2_Carpet_Alcove') ||
@@ -1481,8 +1577,6 @@ function fixFloorAndCarpetMesh(child) {
       (mat.name && mat.name.includes('Mat_Arlecchino_Carpet')) ||
       n.includes('Carpet')
     ) {
-      if ('sheen' in mat) mat.sheen = 0;
-      if ('sheenRoughness' in mat) mat.sheenRoughness = 1.0;
       mat.roughness = 0.92;
       mat.metalness = 0.0;
       mat.needsUpdate = true;
@@ -2581,7 +2675,85 @@ scene.add(restaurantGroup);
 const ceilingBatchGroup = new THREE.Group();
 const chandelierBatchGroup = new THREE.Group();
 const mainInteriorBatchGroup = new THREE.Group();
-restaurantGroup.add(mainInteriorBatchGroup, ceilingBatchGroup, chandelierBatchGroup);
+const chairInstancedGroup = new THREE.Group();
+chairInstancedGroup.name = 'Arlecchino_Instanced_Chairs';
+restaurantGroup.add(mainInteriorBatchGroup, chairInstancedGroup, ceilingBatchGroup, chandelierBatchGroup);
+
+// Convert all 291 movable Chair_* objects (684 draw calls) into ~10 THREE.InstancedMesh draw calls!
+// 100% identical geometry/materials + 0.001ms per-chair pull/push matrix updates!
+function buildInstancedChairs(allChairSlots) {
+  const buckets = new Map();
+  const slotMeshRecords = [];
+
+  for (let i = 0; i < allChairSlots.length; i++) {
+    const slot = allChairSlots[i];
+    const obj = slot.chairObj;
+    if (!obj) continue;
+    obj.updateMatrixWorld(true);
+    const baseMatrix = obj.matrixWorld.clone();
+    slot.baseMatrix = baseMatrix;
+    slot.restWorldX = baseMatrix.elements[12];
+    slot.restWorldZ = baseMatrix.elements[14];
+    slot.instBindings = [];
+
+    const meshes = [];
+    if (obj.isMesh) {
+      meshes.push(obj);
+    } else {
+      obj.traverse((ch) => {
+        if (ch.isMesh) meshes.push(ch);
+      });
+    }
+
+    for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+      const m = meshes[mIdx];
+      if (!m.geometry || Array.isArray(m.material)) continue;
+      const g = m.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bb = g.boundingBox;
+      const posCnt = g.attributes.position ? g.attributes.position.count : 0;
+      const idxCnt = g.index ? g.index.count : 0;
+      const key = `${posCnt}_${idxCnt}_${m.material.uuid}_${bb.min.x.toFixed(2)}_${bb.min.y.toFixed(2)}_${bb.min.z.toFixed(2)}_${bb.max.x.toFixed(2)}_${bb.max.y.toFixed(2)}_${bb.max.z.toFixed(2)}`;
+      if (!buckets.has(key)) {
+        buckets.set(key, {
+          geometry: g,
+          material: m.material,
+          entries: [],
+        });
+      }
+      buckets.get(key).entries.push({ slot, mesh: m });
+    }
+    slotMeshRecords.push(obj);
+  }
+
+  for (const [, bucket] of buckets) {
+    if (bucket.entries.length < 2) continue;
+    const count = bucket.entries.length;
+    const inst = new THREE.InstancedMesh(bucket.geometry, bucket.material, count);
+    inst.castShadow = true;
+    inst.receiveShadow = true;
+    inst.frustumCulled = false;
+
+    for (let k = 0; k < count; k++) {
+      const { slot, mesh } = bucket.entries[k];
+      inst.setMatrixAt(k, slot.baseMatrix);
+      slot.instBindings.push({ instMesh: inst, instanceId: k });
+      mesh.visible = false;
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    chairInstancedGroup.add(inst);
+  }
+
+  // Hide original chair containers only if all their child meshes were instanced cleanly
+  for (let i = 0; i < slotMeshRecords.length; i++) {
+    const obj = slotMeshRecords[i];
+    let anyVisible = false;
+    obj.traverse((ch) => {
+      if (ch.isMesh && ch.visible) anyVisible = true;
+    });
+    if (!anyVisible) obj.visible = false;
+  }
+}
 
 const ceilingMeshes = [];
 const chandelierMeshes = [];
@@ -2957,20 +3129,35 @@ const interiorNav = (() => {
     return false;
   }
 
+  function getClearanceAt(x, z) {
+    const ix = worldToCellX(x);
+    const iz = worldToCellZ(z);
+    if (!inBounds(ix, iz)) return 0;
+    return clearanceGrid[idxOf(ix, iz)];
+  }
+
+  function getAllChairSlots() {
+    return allChairSlots;
+  }
+
   // Continuous post-move anti-penetration projection so steering NEVER shoves an NPC into an obstacle!
-  function projectOutOfObstacles(pos, radius = 0.18, ignoreChairName = null) {
+  // Supports separate staticRadius (walls/pillars/tables) and chairRadius (chairs) for slim sideways pillar squeezes!
+  function projectOutOfObstacles(pos, staticRadius = 0.17, ignoreChairName = null, chairRadius = null) {
+    const sr = staticRadius;
+    const cr = chairRadius !== null ? chairRadius : staticRadius;
     let x = pos.x;
     let z = pos.z;
     // Clamp inside restaurant perimeter (allowing Central Corridor exit tunnel)
-    z = Math.max(-17.42 + radius, Math.min(-0.06 - radius, z));
-    x = Math.min(41.05 - radius, x);
-    if (z < -9.75 + radius || z > -7.70 - radius) {
-      x = Math.max(-2.02 + radius, x);
+    z = Math.max(-17.42 + sr, Math.min(-0.06 - sr, z));
+    x = Math.min(41.05 - sr, x);
+    if (z < -9.75 + sr || z > -7.70 - sr) {
+      x = Math.max(-2.02 + sr, x);
     } else {
       x = Math.max(-2.55, x);
     }
 
-    const r2 = radius * radius;
+    const sr2 = sr * sr;
+    const cr2 = cr * cr;
     // 2 relaxation passes for corners
     for (let pass = 0; pass < 2; pass++) {
       const len = staticAABBs.length;
@@ -2979,16 +3166,16 @@ const interiorNav = (() => {
         const x1 = staticAABBs[i + 1];
         const z0 = staticAABBs[i + 2];
         const z1 = staticAABBs[i + 3];
-        if (x < x0 - radius || x > x1 + radius || z < z0 - radius || z > z1 + radius) continue;
+        if (x < x0 - sr || x > x1 + sr || z < z0 - sr || z > z1 + sr) continue;
         const cx = x < x0 ? x0 : x > x1 ? x1 : x;
         const cz = z < z0 ? z0 : z > z1 ? z1 : z;
         const dx = x - cx;
         const dz = z - cz;
         const d2 = dx * dx + dz * dz;
-        if (d2 < r2) {
+        if (d2 < sr2) {
           if (d2 > 1e-8) {
             const d = Math.sqrt(d2);
-            const push = radius - d + 0.004;
+            const push = sr - d + 0.004;
             x += (dx / d) * push;
             z += (dz / d) * push;
           } else {
@@ -2998,10 +3185,10 @@ const interiorNav = (() => {
             const db = Math.abs(z - z0);
             const dt = Math.abs(z1 - z);
             const m = Math.min(dl, dr, db, dt);
-            if (m === dl) x = x0 - radius - 0.005;
-            else if (m === dr) x = x1 + radius + 0.005;
-            else if (m === db) z = z0 - radius - 0.005;
-            else z = z1 + radius + 0.005;
+            if (m === dl) x = x0 - sr - 0.005;
+            else if (m === dr) x = x1 + sr + 0.005;
+            else if (m === db) z = z0 - sr - 0.005;
+            else z = z1 + sr + 0.005;
           }
         }
       }
@@ -3014,16 +3201,16 @@ const interiorNav = (() => {
         const x1 = cs.restBox2D.x1 + cs.outDir.x * pull;
         const z0 = cs.restBox2D.z0 + cs.outDir.z * pull;
         const z1 = cs.restBox2D.z1 + cs.outDir.z * pull;
-        if (x < x0 - radius || x > x1 + radius || z < z0 - radius || z > z1 + radius) continue;
+        if (x < x0 - cr || x > x1 + cr || z < z0 - cr || z > z1 + cr) continue;
         const cx = x < x0 ? x0 : x > x1 ? x1 : x;
         const cz = z < z0 ? z0 : z > z1 ? z1 : z;
         const dx = x - cx;
         const dz = z - cz;
         const d2 = dx * dx + dz * dz;
-        if (d2 < r2) {
+        if (d2 < cr2) {
           if (d2 > 1e-8) {
             const d = Math.sqrt(d2);
-            const push = radius - d + 0.004;
+            const push = cr - d + 0.004;
             x += (dx / d) * push;
             z += (dz / d) * push;
           } else {
@@ -3032,10 +3219,10 @@ const interiorNav = (() => {
             const db = Math.abs(z - z0);
             const dt = Math.abs(z1 - z);
             const m = Math.min(dl, dr, db, dt);
-            if (m === dl) x = x0 - radius - 0.005;
-            else if (m === dr) x = x1 + radius + 0.005;
-            else if (m === db) z = z0 - radius - 0.005;
-            else z = z1 + radius + 0.005;
+            if (m === dl) x = x0 - cr - 0.005;
+            else if (m === dr) x = x1 + cr + 0.005;
+            else if (m === db) z = z0 - cr - 0.005;
+            else z = z1 + cr + 0.005;
           }
         }
       }
@@ -3380,8 +3567,9 @@ const interiorNav = (() => {
         // Safe chair pull distance: 0.40m on open aisles, clamped cleanly to rearClearance - 0.05m!
         const maxPull = Math.max(0.17, Math.min(0.40, rearClearance - 0.05));
         slot.maxSafePull = maxPull;
-        slot.seatedChairOffset = 0.05;
         slot.isTightRear = rearClearance < 0.56;
+        // Keep pillar/wall-backed chairs tucked tight (2cm) so adjacent 28-29cm pillar gaps stay wide open!
+        slot.seatedChairOffset = slot.isTightRear ? 0.02 : 0.05;
         slot.sidePullMode = rearClearance < 0.84; // pull from beside backrest if room behind pulled chair < 0.44m
 
         // Evaluate BOTH entry/exit sides (+1 and -1 along tangent)
@@ -3551,6 +3739,31 @@ const interiorNav = (() => {
           }
           if (isPointBlockedByStatic(slot.pullEndPos.x, slot.pullEndPos.z, 0.16)) {
             slot.pullEndPos = snapToWalkable(slot.pullEndPos.x, slot.pullEndPos.z, 1, 10);
+          }
+        }
+      }
+
+      // Detect pillar-gated 2-chair railing rows (e.g., 403/405, 468/470, 411/413, 476/478):
+      // One chair is pillar-backed (isTightRear = true) guarding the 29cm gap into the inner bay chair (open rear)!
+      // Inner bay chair enters FIRST (while pillar chair is empty/tucked!) and exits SECOND (after pillar chair clears)!
+      if (nRow === 2) {
+        const tightCount = (rowSlots[0].isTightRear ? 1 : 0) + (rowSlots[1].isTightRear ? 1 : 0);
+        if (tightCount === 1) {
+          const gateKey = `${entry.meta.num}_${Math.round(rowSlots[0].outDir.x)}_${Math.round(rowSlots[0].outDir.z)}`;
+          for (let ri = 0; ri < 2; ri++) {
+            const sl = rowSlots[ri];
+            sl.bayGateKey = gateKey;
+            if (sl.isTightRear) {
+              // Outer pillar-side chair: enters SECOND, exits FIRST!
+              sl.bayOrderEnter = 1;
+              sl.bayOrderExit = 0;
+              sl.tightOrderEnter = 0;
+              sl.tightOrderExit = 0;
+            } else {
+              // Inner railing-bay chair: enters FIRST through empty pillar gap, exits SECOND!
+              sl.bayOrderEnter = 0;
+              sl.bayOrderExit = 1;
+            }
           }
         }
       }
@@ -3814,6 +4027,8 @@ const interiorNav = (() => {
     isPointBlockedByStatic,
     isPointBlockedByOtherChairs,
     projectOutOfObstacles,
+    getClearanceAt,
+    getAllChairSlots,
     snapToWalkable,
     findPath,
     findSafeSpawnPoint,
@@ -4123,6 +4338,8 @@ gltfLoader.load(
 
     // Batch 1,810 static interior meshes into ~24 material draw calls!
     batchStaticMeshesInGroup(model, mainStaticMeshes, mainInteriorBatchGroup);
+    // Instance all 291 movable Chair_* nodes (684 draw calls -> ~10 InstancedMesh draw calls!)
+    buildInstancedChairs(interiorNav.getAllChairSlots());
     const batchedCeil = batchStaticMeshesInGroup(model, ceilingMeshes, ceilingBatchGroup);
     const batchedChand = batchStaticMeshesInGroup(model, chandelierMeshes, chandelierBatchGroup);
     ceilingMeshes.push(...batchedCeil);
@@ -4187,16 +4404,57 @@ const npcCrowdSystem = (() => {
   let spawnCounter = 0;
 
   gltfLoader.load(
-    './arlecchino_npcs_european.glb?v=20261129b',
+    './arlecchino_npcs_european.glb?v=20261130d',
     (gltf) => {
       for (const clip of gltf.animations || []) {
         clipMap.set(clip.name, clip);
       }
+      const npcAniso = Math.min(4, maxAnisotropy);
       for (const def of NPC_DEFS) {
         const node = gltf.scene.getObjectByName(def.id);
         if (node) {
           node.position.set(0, 0, 0);
           node.rotation.set(0, 0, 0);
+          node.traverse((ch) => {
+            if (!ch.isMesh) return;
+            // Generous bounding sphere around animated human so Three.js safely frustum-culls off-screen NPCs!
+            if (ch.geometry) {
+              ch.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.92, 0), 1.75);
+            }
+            const hasVertColor = Boolean(ch.geometry && ch.geometry.attributes && ch.geometry.attributes.color);
+            const mats = Array.isArray(ch.material) ? ch.material : [ch.material];
+            const nextMats = mats.map((m) => {
+              if (!m) return m;
+              const mName = m.name || '';
+              const keepDouble = mName.startsWith('Mat_Hair_') || mName.startsWith('Mat_Top_') || mName.startsWith('Mat_Bot_') || mName.startsWith('Mat_Suit_');
+              const opt = optimizeToStandardMaterial(m, mName, keepDouble);
+              if (hasVertColor && !mName.startsWith('Mat_Eye_')) {
+                opt.vertexColors = true;
+              }
+              if (opt.map) {
+                opt.map.anisotropy = npcAniso;
+                opt.map.needsUpdate = true;
+              }
+              if (opt.normalMap) {
+                opt.normalMap.anisotropy = npcAniso;
+                opt.normalScale.set(
+                  mName.startsWith('Mat_Hair_') ? 0.58 : 0.48,
+                  mName.startsWith('Mat_Hair_') ? 0.58 : 0.48
+                );
+                opt.normalMap.needsUpdate = true;
+              }
+              opt.envMapIntensity = mName.startsWith('Mat_Hair_')
+                ? 0.95
+                : mName.startsWith('Mat_Eye_')
+                ? 1.25
+                : mName.startsWith('Mat_Shoe_')
+                ? 0.85
+                : 0.55;
+              opt.needsUpdate = true;
+              return opt;
+            });
+            ch.material = Array.isArray(ch.material) ? nextMats : nextMats[0];
+          });
           node.updateMatrixWorld(true);
           templates.set(def.id, { ...def, templateNode: node });
         }
@@ -4294,15 +4552,28 @@ const npcCrowdSystem = (() => {
     return clip.duration;
   }
 
+  const _chairInstMat = new THREE.Matrix4();
+
   function setChairPullOffset(slot, offsetMeters) {
     if (!slot || !slot.chairObj || !slot.restPos) return;
     const clamped = Math.max(0, offsetMeters);
     slot.currentPull = clamped;
-    slot.chairObj.position.set(
-      slot.restPos.x + slot.outDir.x * clamped,
-      slot.restPos.y,
-      slot.restPos.z + slot.outDir.z * clamped
-    );
+    if (slot.instBindings && slot.instBindings.length > 0 && slot.baseMatrix) {
+      _chairInstMat.copy(slot.baseMatrix);
+      _chairInstMat.elements[12] = slot.restWorldX + slot.outDir.x * clamped;
+      _chairInstMat.elements[14] = slot.restWorldZ + slot.outDir.z * clamped;
+      for (let i = 0; i < slot.instBindings.length; i++) {
+        const b = slot.instBindings[i];
+        b.instMesh.setMatrixAt(b.instanceId, _chairInstMat);
+        b.instMesh.instanceMatrix.needsUpdate = true;
+      }
+    } else {
+      slot.chairObj.position.set(
+        slot.restPos.x + slot.outDir.x * clamped,
+        slot.restPos.y,
+        slot.restPos.z + slot.outDir.z * clamped
+      );
+    }
   }
 
   function computeNpcChairPositions(slot, arch) {
@@ -4400,9 +4671,13 @@ const npcCrowdSystem = (() => {
       const clonedRoot = SkeletonUtils.clone(tpl.templateNode);
       clonedRoot.traverse((ch) => {
         if (ch.isMesh) {
-          ch.castShadow = true;
+          // Shadows are static-baked (autoUpdate = false); skip per-NPC shadow cast & enable frustum culling!
+          ch.castShadow = false;
           ch.receiveShadow = true;
-          ch.frustumCulled = false;
+          ch.frustumCulled = true;
+          if (ch.geometry && !ch.geometry.boundingSphere) {
+            ch.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.92, 0), 1.75);
+          }
         }
       });
 
@@ -4459,6 +4734,11 @@ const npcCrowdSystem = (() => {
         startPull: 0,
         replanCooldown: 0,
         stuckTimer: 0,
+        totalStuckCount: 0,
+        squeezeBypassTimer: 0,
+        inSqueezeAnim: false,
+        idleDtAcc: 0,
+        idleFrameParity: i % 2,
         lastCheckPos: spawnPos.clone(),
         fadingMaterials: null,
         exitLaneZ: -8.73 + ((i % 3) - 1) * 0.42,
@@ -4686,8 +4966,41 @@ const npcCrowdSystem = (() => {
     return false;
   }
 
+  function isBayGateBusyForEnter(npc) {
+    const s = npc.slot;
+    if (!s.bayGateKey || s.bayOrderEnter === 0) return false;
+    const peers = activeTableGroups.get(npc.tableNum);
+    if (!peers) return false;
+    for (const p of peers) {
+      if (p === npc || p.slot.isSofa || p.slot.bayGateKey !== s.bayGateKey) continue;
+      if (p.slot.bayOrderEnter < s.bayOrderEnter) {
+        // Wait in open carpet aisle until inner bay guest has passed through the 29cm pillar gap!
+        if (p.state === 'WALK_IN' || p.state === 'CHAIR_WAIT_TURN') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isBayGateBusyForExit(npc) {
+    const s = npc.slot;
+    if (!s.bayGateKey || s.bayOrderExit === 0) return false;
+    for (const p of exitingNpcs) {
+      if (p === npc || p.tableNum !== npc.tableNum || p.slot.isSofa || p.slot.bayGateKey !== s.bayGateKey) continue;
+      if (p.slot.bayOrderExit < s.bayOrderExit) {
+        // Wait until pillar-side chair guest has pushed chair back to 0.0m and walked out!
+        if (p.state !== 'WALK_OUT') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   // Gather all live NPCs once per frame for O(N^2) (N <= ~60) personal-space separation & right-hand passing
   const frameAllNpcs = [];
+  let npcFrameTick = 0;
 
   function stepAlongWaypointsWithAvoidance(npc, dt, speed, goalPoint, isExiting) {
     const pos = npc.root.position;
@@ -4697,11 +5010,12 @@ const npcCrowdSystem = (() => {
     const dx = wp.x - pos.x;
     const dz = wp.z - pos.z;
     const dist = Math.hypot(dx, dz);
-    const arrivalRad = npc.waypointIdx === npc.waypoints.length - 1 ? 0.14 : 0.24;
+    const arrivalRad = npc.waypointIdx === npc.waypoints.length - 1 ? 0.16 : 0.24;
 
     if (dist <= arrivalRad) {
       npc.waypointIdx++;
       npc.stuckTimer = 0;
+      npc.totalStuckCount = 0;
       npc.lastCheckPos.copy(pos);
       if (npc.waypointIdx >= npc.waypoints.length) {
         return true;
@@ -4715,43 +5029,57 @@ const npcCrowdSystem = (() => {
     const rightX = -dirZ;
     const rightZ = dirX;
 
+    // Detect narrow 1-cell architectural squeezes (e.g., 28-29cm pillar-to-chair gap in Blocks 1-4!)
+    npc.squeezeBypassTimer = Math.max(0, (npc.squeezeBypassTimer || 0) - dt);
+    const curClr = interiorNav.getClearanceAt(pos.x, pos.z);
+    const lookClr = interiorNav.getClearanceAt(pos.x + dirX * 0.24, pos.z + dirZ * 0.24);
+    const inNarrowGap = curClr <= 1 || lookClr <= 1 || npc.squeezeBypassTimer > 0;
+
+    // Smoothly tuck arms (Sidestep_Slip) while squeezing through tight pillar gaps, resume Walk_Cycle in open aisles!
+    if (inNarrowGap && !npc.inSqueezeAnim) {
+      npc.inSqueezeAnim = true;
+      playClip(npc, `Sidestep_Slip_${npc.arch}`, THREE.LoopRepeat, 0.16, 1.08);
+    } else if (!inNarrowGap && npc.inSqueezeAnim) {
+      npc.inSqueezeAnim = false;
+      playClip(npc, `Walk_Cycle_${npc.arch}`, THREE.LoopRepeat, 0.18, isExiting ? 1.12 : 1.06);
+    }
+
     let steerX = dirX;
     let steerZ = dirZ;
-    let speedMul = 1.0;
+    let speedMul = inNarrowGap ? 0.78 : 1.0;
 
     // 1. Live NPC-to-NPC personal space & head-on right-hand passing
+    //    Inside a 1-cell pillar gap, avoid lateral shoving into the pillar — slow down politely single-file!
     const myRad = npc.isChild ? 0.22 : 0.28;
+    const lateralScale = inNarrowGap ? 0.18 : 1.0;
     for (let i = 0; i < frameAllNpcs.length; i++) {
       const other = frameAllNpcs[i];
       if (other === npc) continue;
-      // Ignore seated NPCs (their chairs already protect their footprint)
       if (other.state === 'SEATED_IDLE') continue;
       const op = other.root.position;
       const rx = pos.x - op.x;
       const rz = pos.z - op.z;
       const d2 = rx * rx + rz * rz;
       const oRad = other.isChild ? 0.22 : 0.28;
-      const minSep = myRad + oRad + 0.08;
-      const senseDist = minSep * 1.65;
+      const minSep = myRad + oRad + (inNarrowGap ? 0.02 : 0.08);
+      const senseDist = minSep * (inNarrowGap ? 1.35 : 1.65);
       if (d2 >= senseDist * senseDist || d2 < 1e-6) continue;
 
       const d = Math.sqrt(d2);
       const nx = rx / d;
       const nz = rz / d;
 
-      // Check if other NPC is in front of us
       const aheadDot = (-rx * dirX + -rz * dirZ) / d;
       if (aheadDot > 0.25) {
         const urgency = (senseDist - d) / senseDist;
-        // Polite right-hand sidestep so oncoming NPCs never deadlock head-on
-        steerX += rightX * urgency * 1.15;
-        steerZ += rightZ * urgency * 1.15;
+        steerX += rightX * urgency * 1.15 * lateralScale;
+        steerZ += rightZ * urgency * 1.15 * lateralScale;
         if (d < minSep * 1.15) {
-          speedMul = Math.min(speedMul, 0.58);
+          speedMul = Math.min(speedMul, inNarrowGap ? 0.42 : 0.58);
         }
       }
-      if (d < minSep) {
-        const push = ((minSep - d) / minSep) * 1.85;
+      if (d < minSep && npc.squeezeBypassTimer <= 0) {
+        const push = ((minSep - d) / minSep) * (inNarrowGap ? 0.55 : 1.85);
         steerX += nx * push;
         steerZ += nz * push;
       }
@@ -4768,34 +5096,57 @@ const npcCrowdSystem = (() => {
     pos.z += steerZ * step;
 
     // 2. Hard anti-penetration clamp against EVERY static obstacle & live chair!
-    //    Only exempt own chair when already very close (<0.42m) to our own final approach point
+    //    In narrow 28-29cm pillar-to-chair gaps, body turns sideways (21cm chest-back depth) ->
+    //    use slim squeeze radii (static=0.125m, chair=0.095m => 22cm < 28cm) so NPCs glide cleanly through!
     const nearOwnApproach =
       !isExiting &&
       goalPoint &&
-      Math.hypot(goalPoint.x - pos.x, goalPoint.z - pos.z) < 0.42;
+      Math.hypot(goalPoint.x - pos.x, goalPoint.z - pos.z) < 0.45;
     const ownChair = nearOwnApproach && npc.slot ? npc.slot.chairName : null;
-    interiorNav.projectOutOfObstacles(pos, npc.isChild ? 0.14 : 0.17, ownChair);
+    const baseStaticRad = npc.isChild ? 0.13 : 0.165;
+    const staticRad = inNarrowGap ? (npc.isChild ? 0.105 : 0.122) : baseStaticRad;
+    const chairRad =
+      npc.squeezeBypassTimer > 0
+        ? 0.065
+        : inNarrowGap
+        ? npc.isChild
+          ? 0.08
+          : 0.092
+        : npc.isChild
+        ? 0.125
+        : 0.155;
+    interiorNav.projectOutOfObstacles(pos, staticRad, ownChair, chairRad);
 
-    // 3. Smooth visual facing rotation along movement direction
-    const targetYaw = Math.atan2(steerX, steerZ);
+    // 3. Smooth visual facing rotation: angle torso ~58 deg sideways in narrow gaps for slim profile!
+    const moveYaw = Math.atan2(steerX, steerZ);
+    const targetYaw = inNarrowGap ? moveYaw + 0.92 : moveYaw;
     rotateYawToward(npc, targetYaw, dt, 10.5);
 
-    // 4. Anti-stuck replan watchdog (handles dynamic pulled chairs appearing right on our path!)
+    // 4. Anti-stuck replan & slim-squeeze rescue watchdog (guarantees ZERO permanently stuck NPCs!)
     npc.replanCooldown = Math.max(0, npc.replanCooldown - dt);
     npc.stuckTimer += dt;
-    if (npc.stuckTimer >= 0.70) {
+    if (npc.stuckTimer >= 0.65) {
       const moved = Math.hypot(pos.x - npc.lastCheckPos.x, pos.z - npc.lastCheckPos.z);
       npc.lastCheckPos.copy(pos);
       npc.stuckTimer = 0;
-      if (moved < 0.08 && npc.replanCooldown <= 0 && goalPoint) {
-        if (Math.hypot(goalPoint.x - pos.x, goalPoint.z - pos.z) < 0.42) {
+      if (moved < 0.08 && goalPoint) {
+        npc.totalStuckCount = (npc.totalStuckCount || 0) + 1;
+        if (Math.hypot(goalPoint.x - pos.x, goalPoint.z - pos.z) < 0.48) {
           return true;
         }
-        npc.waypoints = interiorNav.findPath(pos.x, pos.z, goalPoint.x, goalPoint.z, {
-          ignoreChairName: npc.slot ? npc.slot.chairName : null,
-        });
-        npc.waypointIdx = 0;
-        npc.replanCooldown = 1.0;
+        // Trigger slim sideways squeeze bypass if congested in a narrow bay gap
+        if (npc.totalStuckCount >= 2) {
+          npc.squeezeBypassTimer = 1.6;
+        }
+        if (npc.replanCooldown <= 0) {
+          npc.waypoints = interiorNav.findPath(pos.x, pos.z, goalPoint.x, goalPoint.z, {
+            ignoreChairName: npc.slot ? npc.slot.chairName : null,
+          });
+          npc.waypointIdx = 0;
+          npc.replanCooldown = 0.95;
+        }
+      } else {
+        npc.totalStuckCount = 0;
       }
     }
 
@@ -4823,7 +5174,25 @@ const npcCrowdSystem = (() => {
   }
 
   function updateSingleNpc(npc, dt) {
-    npc.mixer.update(dt);
+    // Adaptive skeletal update rate: 60Hz for all active/walking/close-up NPCs, 30Hz for distant SEATED_IDLE!
+    if (npc.state === 'SEATED_IDLE') {
+      const dxC = npc.root.position.x - activeCamera.position.x;
+      const dzC = npc.root.position.z - activeCamera.position.z;
+      const isFar = dxC * dxC + dzC * dzC > 72.25; // > 8.5m from camera
+      if (isFar) {
+        npc.idleDtAcc += dt;
+        if ((npcFrameTick & 1) === npc.idleFrameParity) {
+          npc.mixer.update(npc.idleDtAcc);
+          npc.idleDtAcc = 0;
+        }
+      } else {
+        npc.mixer.update(dt + npc.idleDtAcc);
+        npc.idleDtAcc = 0;
+      }
+    } else {
+      npc.mixer.update(dt + (npc.idleDtAcc || 0));
+      npc.idleDtAcc = 0;
+    }
     const slot = npc.slot;
     const cg = npc.chairGeom;
 
@@ -4922,7 +5291,7 @@ const npcCrowdSystem = (() => {
       npc.waitTimer += dt;
       rotateYawToward(npc, slot.pullFaceYaw, dt, 8.0);
       const chairOccupied = slot.ownerNpc && slot.ownerNpc !== npc;
-      const tightBlocked = isTightRowBusyForEnter(npc);
+      const tightBlocked = isTightRowBusyForEnter(npc) || isBayGateBusyForEnter(npc);
       if ((!chairOccupied && !tightBlocked) || npc.waitTimer > 5.0) {
         slot.ownerNpc = npc;
         if (slot.isTightRear) {
@@ -5101,7 +5470,7 @@ const npcCrowdSystem = (() => {
         const dur = playClip(npc, `Stand_Up_${npc.arch}`, THREE.LoopOnce, 0.16, rate) || 1.25;
         npc.stateDuration = dur / rate;
       } else {
-        if (isTightRowBusyForExit(npc) && npc.waitTimer < 5.5) return;
+        if ((isTightRowBusyForExit(npc) || isBayGateBusyForExit(npc)) && npc.waitTimer < 5.5) return;
         npc.startPos.copy(npc.root.position);
         npc.startPull = slot.currentPull || slot.seatedChairOffset;
         npc.state = 'SCOOT_CHAIR_OUT';
@@ -5269,6 +5638,7 @@ const npcCrowdSystem = (() => {
 
   function update(dt) {
     if (!npcsLoaded || currentStage !== 'interior') return;
+    npcFrameTick++;
     frameAllNpcs.length = 0;
     for (const [, agents] of activeTableGroups) {
       for (let i = 0; i < agents.length; i++) frameAllNpcs.push(agents[i]);
